@@ -11,4 +11,6 @@ namespace standalone
     juce::StringArray enableAllMidiInputs();
     /** Shows the standalone wrapper's audio/MIDI settings dialog. */
     void showAudioSettings();
+    /** Writes the plugin state to the standalone settings file now (normally that only happens on quit). */
+    void saveState();
 }

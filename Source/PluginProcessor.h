@@ -96,7 +96,7 @@ private:
         bool active = false;
         double pos = 0.0, inc = 1.0, stopAt = 0.0;
         float gainL = 1.0f, gainR = 1.0f;
-        float env = 1.0f, envCoeff = 1.0f;
+        double decayLength = 0.0;             // > 0: fade the tail out to silence at this source position
         float fade = 1.0f, fadeStep = 0.0f;   // fadeStep > 0 while being choked
         uint64_t age = 0;
     };

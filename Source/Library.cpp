@@ -49,12 +49,75 @@ void Library::scan (const juce::File& newRoot)
     });
 }
 
+//==============================================================================
+// Pack layouts seen in the wild:
+//   Pack/WAV/02. Kits/<kit>/*.wav                  (808, 909, Vinyl ...)
+//   Pack/WAV/02. Kits/<group>/<kit>/*.wav          (505, 606, 707, DMX, Vinyl Drums)
+//   Pack/WAV/Drums/02. Kits/<kit>/*.wav            (S612, SP1200, S950)
+//   Pack/WAV/One Shots/Kits/<kit>/*.wav            (CR78)
+//   Pack/Drums/02. Kits/<source pack>/<kit>/*.wav  (Essential WAV, no WAV folder)
+// So: look a few levels down for "...Kits" folders, and below those, any folder holding audio is a kit.
+
+static bool isKitsFolder (const juce::File& d)
+{
+    return stripNumberPrefix (d.getFileName()).endsWithIgnoreCase ("Kits");
+}
+
+static bool isHitsFolder (const juce::File& d)
+{
+    const auto n = stripNumberPrefix (d.getFileName());
+    return n.containsIgnoreCase ("Individual") || n.endsWithIgnoreCase ("Hits");
+}
+
+static bool hasAudio (const juce::File& d)
+{
+    return ! sortedChildren (d, juce::File::findFiles, audioPattern).isEmpty();
+}
+
+/** Folders below `dir` (at most `depth` levels) that match; doesn't look inside a match. */
+static void findFolders (const juce::File& dir, int depth, const std::function<bool (const juce::File&)>& matches,
+                         juce::Array<juce::File>& out)
+{
+    for (auto& sub : sortedChildren (dir, juce::File::findDirectories))
+    {
+        if (matches (sub))
+            out.add (sub);
+        else if (depth > 1)
+            findFolders (sub, depth - 1, matches, out);
+    }
+}
+
+static juce::File contentRoot (const juce::File& pack)
+{
+    auto wav = pack.getChildFile ("WAV");
+    return wav.isDirectory() ? wav : pack;
+}
+
+static juce::String relativeLabel (const juce::File& from, const juce::File& to)
+{
+    juce::StringArray parts;
+    for (auto d = to; d != from && d.isAChildOf (from); d = d.getParentDirectory())
+        parts.insert (0, stripNumberPrefix (d.getFileName()));
+    return parts.joinIntoString (" / ");
+}
+
 void Library::findPacks (const juce::File& dir, int depth)
 {
     if (dir.getChildFile ("WAV").isDirectory())
     {
         addPack (dir);
         return;
+    }
+
+    if (depth > 0)
+    {
+        juce::Array<juce::File> kitRoots;
+        findFolders (dir, 2, isKitsFolder, kitRoots);
+        if (! kitRoots.isEmpty())
+        {
+            addPack (dir);
+            return;
+        }
     }
 
     if (depth >= 4)
@@ -83,24 +146,33 @@ void Library::addPack (const juce::File& packDir)
         return juce::File();
     };
 
-    for (auto& group : sortedChildren (packDir.getChildFile ("WAV"), juce::File::findDirectories))
+    juce::Array<juce::File> kitRoots;
+    findFolders (contentRoot (packDir), 3, isKitsFolder, kitRoots);
+
+    std::function<void (const juce::File&, const juce::File&, int)> collect;
+    collect = [&] (const juce::File& kitRoot, const juce::File& dir, int depth)
     {
-        if (! stripNumberPrefix (group.getFileName()).endsWithIgnoreCase ("Kits"))
-            continue;
-
-        for (auto& kitDir : sortedChildren (group, juce::File::findDirectories))
+        for (auto& sub : sortedChildren (dir, juce::File::findDirectories))
         {
-            if (sortedChildren (kitDir, juce::File::findFiles, audioPattern).isEmpty())
-                continue;
-
-            KitRef kit;
-            kit.name = stripNumberPrefix (kitDir.getFileName(), &kit.number);
-            kit.packName = pack.name;
-            kit.folder = kitDir;
-            kit.sfz = findSfz (kit.name);
-            pack.kits.push_back (std::move (kit));
+            if (hasAudio (sub))
+            {
+                KitRef kit;
+                kit.name = stripNumberPrefix (sub.getFileName(), &kit.number);
+                kit.group = relativeLabel (kitRoot, sub.getParentDirectory());
+                kit.packName = pack.name;
+                kit.folder = sub;
+                kit.sfz = findSfz (kit.name);
+                pack.kits.push_back (std::move (kit));
+            }
+            else if (depth > 1)
+            {
+                collect (kitRoot, sub, depth - 1);
+            }
         }
-    }
+    };
+
+    for (auto& kitRoot : kitRoots)
+        collect (kitRoot, kitRoot, 3);
 
     if (! pack.kits.empty())
         packs.push_back (std::move (pack));
@@ -109,13 +181,11 @@ void Library::addPack (const juce::File& packDir)
 SoundIndex scanSounds (const juce::File& packFolder)
 {
     SoundIndex index;
-    for (auto& group : sortedChildren (packFolder.getChildFile ("WAV"), juce::File::findDirectories))
-    {
-        const auto groupName = stripNumberPrefix (group.getFileName());
-        if (! (groupName.containsIgnoreCase ("Individual") || groupName.endsWithIgnoreCase ("Hits")
-               || groupName.containsIgnoreCase ("One Shot")))
-            continue;
+    juce::Array<juce::File> hitRoots;
+    findFolders (contentRoot (packFolder), 3, isHitsFolder, hitRoots);
 
+    for (auto& group : hitRoots)
+    {
         for (auto& categoryDir : sortedChildren (group, juce::File::findDirectories))
         {
             const auto category = stripNumberPrefix (categoryDir.getFileName());
@@ -131,12 +201,8 @@ SoundIndex scanSounds (const juce::File& packFolder)
 
             index.categories.addIfNotAlreadyThere (category);
             for (auto& f : files)
-            {
-                juce::StringArray parts;
-                for (auto dir = f.getParentDirectory(); dir != categoryDir && dir.isAChildOf (categoryDir); dir = dir.getParentDirectory())
-                    parts.insert (0, stripNumberPrefix (dir.getFileName()));
-                index.sounds.push_back ({ f, f.getFileNameWithoutExtension(), category, parts.joinIntoString (" / ") });
-            }
+                index.sounds.push_back ({ f, f.getFileNameWithoutExtension(), category,
+                                          relativeLabel (categoryDir, f.getParentDirectory()) });
         }
     }
     return index;

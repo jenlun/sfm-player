@@ -367,29 +367,40 @@ void Waveform::paint (juce::Graphics& g)
     g.setColour (colours::outline);
     g.drawHorizontalLine ((int) mid, inner.getX(), inner.getRight());
 
+    // Ghost of the untouched sample, then what actually plays (with the decay envelope) on top.
+    // Peaks and envelope are both shown on a sqrt scale so quiet tails stay visible.
     const float barW = inner.getWidth() / (float) bins;
-    for (int i = 0; i < bins; ++i)
+    for (int pass = 0; pass < 2; ++pass)
     {
-        const float x = (float) i / (float) bins;
-        float p = std::sqrt (sample->peaks[(size_t) i]);   // sqrt makes quiet tails visible
-        juce::Colour c = fc;
-        if (x > stop)
+        const bool processed = pass == 1;
+        if (processed && stop >= 1.0f)
+            g.setColour (fc);
+        else
+            g.setColour (processed ? fc : fc.withAlpha (stop < 1.0f ? 0.16f : 0.0f));
+
+        if (! processed && stop >= 1.0f)
+            continue;
+
+        for (int i = 0; i < bins; ++i)
         {
-            c = colours::faint.withAlpha (0.5f);
+            const float x = (float) i / (float) bins;
+            float p = std::sqrt (sample->peaks[(size_t) i]);
+            if (processed && stop < 1.0f)
+            {
+                if (x >= stop)
+                    break;
+                const float q = x / stop;   // same curve as the engine: 1 - (t/D)^4
+                p *= std::sqrt (juce::jmax (0.0f, 1.0f - (q * q) * (q * q)));
+            }
+            const float hh = juce::jmax (0.5f, p * half);
+            g.fillRect (inner.getX() + (float) i * barW, mid - hh, juce::jmax (1.0f, barW - 0.5f), hh * 2.0f);
         }
-        else if (stop < 1.0f)
-        {
-            p *= std::sqrt (std::pow (0.001f, x / stop));
-        }
-        const float hh = juce::jmax (0.5f, p * half);
-        g.setColour (c);
-        g.fillRect (inner.getX() + i * barW, mid - hh, juce::jmax (1.0f, barW - 0.5f), hh * 2.0f);
     }
 
     if (stop < 1.0f)
     {
         const float sx = inner.getX() + stop * inner.getWidth();
-        g.setColour (colours::text.withAlpha (0.5f));
+        g.setColour (colours::text.withAlpha (0.25f));
         g.drawVerticalLine ((int) sx, inner.getY(), inner.getBottom());
     }
 }
@@ -719,6 +730,15 @@ void Browser::KitModel::paintListBoxItem (int row, juce::Graphics& g, int w, int
     g.setColour (selected ? accent : colours::faint);
     g.setFont (font (11.0f));
     g.drawText (juce::String (kit.number > 0 ? kit.number : row + 1).paddedLeft ('0', 2), t.removeFromLeft (24), juce::Justification::centredLeft);
+    if (kit.group.isNotEmpty())
+    {
+        // kits grouped in subfolders (e.g. "505", "Modified"): show the group on the right
+        g.setColour (colours::text.withAlpha (0.38f));
+        g.setFont (font (10.5f));
+        const int gw = juce::jmin (t.getWidth() / 2, (int) juce::GlyphArrangement::getStringWidth (font (10.5f), kit.group) + 4);
+        g.drawText (kit.group, t.removeFromRight (gw), juce::Justification::centredRight, true);
+        t.removeFromRight (6);
+    }
     g.setColour (selected ? colours::text : colours::text.withAlpha (0.82f));
     g.setFont (font (13.0f, selected));
     g.drawText (kit.name, t, juce::Justification::centredLeft, true);
@@ -1315,6 +1335,8 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
             const auto mode = juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_MODE", {});
             if (mode == "packs")
                 safe->packBrowser.open();
+            if (auto d = juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_DECAY", {}); d.isNotEmpty())
+                safe->decay.slider.setValue (d.getDoubleValue());
             if (mode == "sounds")
             {
                 safe->browser.showSounds();
@@ -1468,6 +1490,8 @@ void SFMPlayerEditor::timerCallback()
         midiPollCountdown = 60;
         if (standalone::isStandalone())
         {
+            if (juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT", {}).isEmpty())   // test runs must not overwrite the user's state
+                standalone::saveState();   // so edits survive a crash or force-quit, not just a normal quit
             auto names = standalone::enableAllMidiInputs();
             midiLight.setTooltip (names.isEmpty() ? "No MIDI inputs found" : "Listening to: " + names.joinIntoString (", "));
         }

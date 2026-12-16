@@ -43,9 +43,20 @@ namespace standalone
         if (auto* h = holder())
             h->showAudioSettingsDialog();
     }
+
+    void saveState()
+    {
+        if (auto* h = holder())
+        {
+            h->savePluginState();
+            if (auto* file = dynamic_cast<juce::PropertiesFile*> (h->settings.get()))
+                file->saveIfNeeded();
+        }
+    }
 #else
     bool isStandalone() { return false; }
     juce::StringArray enableAllMidiInputs() { return {}; }
     void showAudioSettings() {}
+    void saveState() {}
 #endif
 }

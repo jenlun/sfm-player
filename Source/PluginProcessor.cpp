@@ -320,7 +320,11 @@ void SFMPlayerProcessor::revertKit()
 {
     if (currentKit == nullptr)
         return;
-    sfm::KitRef ref { currentKit->name, currentKit->packName, currentKit->folder, currentKit->sfz, 0 };
+    sfm::KitRef ref;
+    ref.name = currentKit->name;
+    ref.packName = currentKit->packName;
+    ref.folder = currentKit->folder;
+    ref.sfz = currentKit->sfz;
     loadKit (ref, false);
 }
 
@@ -389,7 +393,13 @@ void SFMPlayerProcessor::setStateInformation (const void* data, int size)
         if (auto* kit = library.get (p, k))
             loadKit (*kit, false);
         else if (kitFolder.isDirectory())   // kit outside the current library: load it directly
-            loadKit ({ kitFolder.getFileName(), kitFolder.getParentDirectory().getFileName(), kitFolder, {}, 0 }, false);
+        {
+            sfm::KitRef ref;   // kit outside the current library: load it directly
+            ref.name = sfm::stripNumberPrefix (kitFolder.getFileName());
+            ref.packName = kitFolder.getParentDirectory().getFileName();
+            ref.folder = kitFolder;
+            loadKit (ref, false);
+        }
     }
 
     // re-apply edited pads, reusing samples already loaded (keeps SFZ trims)
@@ -538,10 +548,12 @@ void SFMPlayerProcessor::startVoice (const sfm::PadSample* s, int tag, float gai
 
     if (decay < 0.995f)
     {
-        // Exponential fade reaching -60 dB at decay^2 of the sample length (squared for finer short settings).
+        // Shorten the sound to decay^2 of its length (squared for finer short settings), fading
+        // with 1 - (t/D)^4: the attack and body stay intact and only the tail is faded, so 99%
+        // sounds almost like 100% and lower settings shorten smoothly.
         const double decayLength = juce::jmax (64.0, (double) decay * decay * length);
         voice->stopAt = juce::jmin (length, decayLength);
-        voice->envCoeff = (float) std::pow (0.001, inc / decayLength);
+        voice->decayLength = decayLength;
     }
 
     const float angle = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
@@ -590,7 +602,13 @@ void SFMPlayerProcessor::render (juce::AudioBuffer<float>& buffer, int start, in
                 break;
             }
 
-            const float g = v.env * v.fade;
+            float env = 1.0f;
+            if (v.decayLength > 0.0)
+            {
+                const auto q = (float) (v.pos / v.decayLength);
+                env = juce::jmax (0.0f, 1.0f - (q * q) * (q * q));
+            }
+            const float g = env * v.fade;
             const float l = hermite (srcL, len, v.pos) * g;
             const float r = (srcR == srcL ? l : hermite (srcR, len, v.pos) * g);
 
@@ -605,7 +623,6 @@ void SFMPlayerProcessor::render (juce::AudioBuffer<float>& buffer, int start, in
             }
 
             v.pos += v.inc;
-            v.env *= v.envCoeff;
             v.fade -= v.fadeStep;
         }
     }

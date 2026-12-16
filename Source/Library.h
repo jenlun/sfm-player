@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #include <vector>
+#include <functional>
 
 namespace sfm
 {
@@ -11,6 +12,7 @@ struct KitRef
 {
     juce::String name;      // "Clean Kit 01" (number prefix stripped)
     juce::String packName;  // "808 From Mars"
+    juce::String group;     // folders between the Kits folder and the kit, e.g. "505" (often empty)
     juce::File folder;
     juce::File sfz;         // matching SFZ mapping, may not exist
     int number = 0;         // from the "NN. " prefix, 0 if none
