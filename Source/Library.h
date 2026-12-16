@@ -24,6 +24,24 @@ struct Pack
     std::vector<KitRef> kits;
 };
 
+/** One sound in a pack's Individual Hits folder. */
+struct SoundRef
+{
+    juce::File file;
+    juce::String name;       // file name without extension
+    juce::String category;   // top-level folder, e.g. "Bass Drum"
+    juce::String path;       // folders below the category, e.g. "Clean / Tape / A"
+};
+
+struct SoundIndex
+{
+    std::vector<SoundRef> sounds;
+    juce::StringArray categories;   // in folder order
+};
+
+/** Lists a pack's individual hits (WAV/<..Individual Hits..>/<category>/.../*.wav). Reads directories only. */
+SoundIndex scanSounds (const juce::File& packFolder);
+
 /** Strips a leading "NN. " and optionally returns the number. */
 juce::String stripNumberPrefix (const juce::String& s, int* numberOut = nullptr);
 

@@ -4,7 +4,8 @@
 namespace
 {
     const juce::Identifier kLibraryRoot ("libraryRoot"), kKitFolder ("kitFolder"),
-                           kBaseNote ("baseNote"), kMidiChannel ("midiChannel");
+                           kBaseNote ("baseNote"), kMidiChannel ("midiChannel"), kPads ("PADS");
+    const char* const padParamNames[] = { "level", "pan", "tune", "decay", "choke" };
 
     juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     {
@@ -217,6 +218,132 @@ void SFMPlayerProcessor::triggerPad (int pad, float velocity)
 }
 
 //==============================================================================
+void SFMPlayerProcessor::commitPads (const std::array<std::shared_ptr<const sfm::PadSample>, sfm::numPads>& pads)
+{
+    if (currentKit == nullptr)
+        return;
+
+    auto kit = std::make_shared<sfm::KitData> (*currentKit);
+    kit->pads = pads;
+
+    {
+        const juce::SpinLock::ScopedLockType lock (engineLock);
+        // stop voices whose sample is leaving the kit; everything else keeps ringing
+        for (auto& v : voices)
+            if (v.active && v.pad != previewSlot
+                && std::none_of (pads.begin(), pads.end(), [&v] (const auto& p) { return p.get() == v.sample; }))
+                v.active = false;
+        engineKit = kit.get();
+    }
+    currentKit = kit;
+    sendChangeMessage();
+}
+
+std::array<float, 5> SFMPlayerProcessor::getPadParameterValues (int pad) const
+{
+    std::array<float, 5> values {};
+    for (size_t k = 0; k < values.size(); ++k)
+        values[k] = params.getRawParameterValue (padParamID (pad, padParamNames[k]))->load();
+    return values;
+}
+
+void SFMPlayerProcessor::setPadParameterValues (int pad, const std::array<float, 5>& values)
+{
+    for (size_t k = 0; k < values.size(); ++k)
+        if (auto* p = params.getParameter (padParamID (pad, padParamNames[k])))
+            p->setValueNotifyingHost (p->convertTo0to1 (values[k]));
+}
+
+void SFMPlayerProcessor::copyPadParameters (int from, int to)
+{
+    setPadParameterValues (to, getPadParameterValues (from));
+}
+
+bool SFMPlayerProcessor::replacePad (int pad, const juce::File& file)
+{
+    if (currentKit == nullptr || pad < 0 || pad >= sfm::numPads)
+        return false;
+    auto sample = sfm::loadSample (file, formats);
+    if (sample == nullptr)
+        return false;
+
+    auto pads = currentKit->pads;
+    pads[(size_t) pad] = sample;
+    commitPads (pads);
+    return true;
+}
+
+void SFMPlayerProcessor::movePad (int from, int to, bool copy)
+{
+    if (currentKit == nullptr || from == to || juce::jmin (from, to) < 0 || juce::jmax (from, to) >= sfm::numPads)
+        return;
+
+    auto pads = currentKit->pads;
+    if (copy)
+    {
+        pads[(size_t) to] = pads[(size_t) from];
+        copyPadParameters (from, to);
+    }
+    else
+    {
+        std::swap (pads[(size_t) from], pads[(size_t) to]);
+        const auto a = getPadParameterValues (from), b = getPadParameterValues (to);
+        setPadParameterValues (from, b);
+        setPadParameterValues (to, a);
+    }
+    commitPads (pads);
+}
+
+void SFMPlayerProcessor::clearPad (int pad)
+{
+    if (currentKit == nullptr || pad < 0 || pad >= sfm::numPads)
+        return;
+    auto pads = currentKit->pads;
+    pads[(size_t) pad] = nullptr;
+    commitPads (pads);
+}
+
+void SFMPlayerProcessor::revertPad (int pad)
+{
+    if (currentKit == nullptr || pad < 0 || pad >= sfm::numPads)
+        return;
+    // the original kit gives us the sample exactly as mapped (incl. SFZ trim)
+    if (auto original = sfm::loadKit (currentKit->folder, currentKit->sfz, formats))
+    {
+        auto pads = currentKit->pads;
+        pads[(size_t) pad] = original->pads[(size_t) pad];
+        commitPads (pads);
+    }
+}
+
+void SFMPlayerProcessor::revertKit()
+{
+    if (currentKit == nullptr)
+        return;
+    sfm::KitRef ref { currentKit->name, currentKit->packName, currentKit->folder, currentKit->sfz, 0 };
+    loadKit (ref, false);
+}
+
+void SFMPlayerProcessor::previewFile (const juce::File& file)
+{
+    auto sample = sfm::loadSample (file, formats);
+    if (sample == nullptr)
+        return;
+
+    {
+        const juce::SpinLock::ScopedLockType lock (engineLock);
+        // previews two steps back are freed below, so make sure nothing still plays them
+        for (auto& v : voices)
+            if (v.active && v.pad == previewSlot && v.sample == previewBefore.get())
+                v.active = false;
+        enginePreview = sample.get();
+    }
+    previewBefore = std::move (previewNow);
+    previewNow = std::move (sample);
+    previewTrigger = true;
+}
+
+//==============================================================================
 void SFMPlayerProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = params.copyState();
@@ -224,6 +351,16 @@ void SFMPlayerProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty (kKitFolder, currentKit != nullptr ? currentKit->folder.getFullPathName() : juce::String(), nullptr);
     state.setProperty (kBaseNote, baseNote.load(), nullptr);
     state.setProperty (kMidiChannel, midiChannel.load(), nullptr);
+
+    // edited pads: the file on every pad ("" = empty)
+    state.removeChild (state.getChildWithName (kPads), nullptr);
+    if (currentKit != nullptr && currentKit->isModified())
+    {
+        juce::ValueTree padsTree (kPads);
+        for (int i = 0; i < sfm::numPads; ++i)
+            padsTree.setProperty ("p" + juce::String (i), currentKit->padFile (i).getFullPathName(), nullptr);
+        state.appendChild (padsTree, nullptr);
+    }
 
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
@@ -254,6 +391,31 @@ void SFMPlayerProcessor::setStateInformation (const void* data, int size)
         else if (kitFolder.isDirectory())   // kit outside the current library: load it directly
             loadKit ({ kitFolder.getFileName(), kitFolder.getParentDirectory().getFileName(), kitFolder, {}, 0 }, false);
     }
+
+    // re-apply edited pads, reusing samples already loaded (keeps SFZ trims)
+    if (auto padsTree = state.getChildWithName (kPads); padsTree.isValid() && currentKit != nullptr)
+    {
+        auto pads = currentKit->pads;
+        for (int i = 0; i < sfm::numPads; ++i)
+        {
+            const auto path = padsTree.getProperty ("p" + juce::String (i)).toString();
+            if (path == currentKit->padFile (i).getFullPathName())
+                continue;
+
+            std::shared_ptr<const sfm::PadSample> sample;
+            for (auto& existing : currentKit->pads)
+                if (existing != nullptr && existing->file.getFullPathName() == path)
+                    sample = existing;
+            if (sample == nullptr && path.isNotEmpty())
+                sample = sfm::loadSample (juce::File (path), formats);
+            pads[(size_t) i] = sample;
+        }
+        commitPads (pads);
+    }
+    else if (currentKit != nullptr && currentKit->isModified())
+    {
+        revertKit();
+    }
     sendChangeMessage();
 }
 
@@ -283,6 +445,9 @@ void SFMPlayerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     for (int i = 0; i < sfm::numPads; ++i)
         if (auto v = uiTriggers[(size_t) i].exchange (0.0f); v > 0.0f)
             noteOnPad (i, v);
+
+    if (previewTrigger.exchange (false) && enginePreview != nullptr)
+        startVoice (enginePreview, previewSlot, 0.8f, 0.0f, 0.0f, 1.0f);
 
     const int numSamples = buffer.getNumSamples();
     int cursor = 0;
@@ -335,13 +500,23 @@ void SFMPlayerProcessor::noteOnPad (int pad, float velocity)
         return;
 
     const auto& pp = padParams[(size_t) pad];
-    const int group = juce::roundToInt (pp.choke->load());
-    const float fadeStep = 1.0f / (float) juce::jmax (1.0, outputRate * 0.004);   // 4 ms choke fade
+    const float vs = velSensParam->load();
+    const float gain = juce::Decibels::decibelsToGain (pp.level->load(), -59.9f) * ((1.0f - vs) + vs * velocity);
+    startVoice (s, pad, gain, pp.pan->load(), pp.tune->load(), pp.decay->load());
 
-    // Each pad retriggers itself; pads in the same choke group cut each other.
+    activity.hits[(size_t) pad].fetch_add (1);
+    activity.velocity[(size_t) pad].store (velocity);
+}
+
+void SFMPlayerProcessor::startVoice (const sfm::PadSample* s, int tag, float gain, float pan, float tune, float decay)
+{
+    const int group = tag < sfm::numPads ? juce::roundToInt (padParams[(size_t) tag].choke->load()) : 0;
+    const float fadeStep = 1.0f / (float) juce::jmax (1.0, outputRate * 0.004);   // 4 ms choke fade
+    auto chokeOf = [this] (int t) { return t < sfm::numPads ? juce::roundToInt (padParams[(size_t) t].choke->load()) : 0; };
+
+    // Each pad (and the preview) retriggers itself; pads in the same choke group cut each other.
     for (auto& v : voices)
-        if (v.active && v.fadeStep == 0.0f
-            && (v.pad == pad || (group > 0 && juce::roundToInt (padParams[(size_t) v.pad].choke->load()) == group)))
+        if (v.active && v.fadeStep == 0.0f && (v.pad == tag || (group > 0 && chokeOf (v.pad) == group)))
             v.fadeStep = fadeStep;
 
     Voice* voice = nullptr;
@@ -351,12 +526,11 @@ void SFMPlayerProcessor::noteOnPad (int pad, float velocity)
         voice = &*std::min_element (voices.begin(), voices.end(), [] (const Voice& a, const Voice& b) { return a.age < b.age; });
 
     const double length = s->audio.getNumSamples();
-    const double inc = s->sampleRate / outputRate * std::pow (2.0, pp.tune->load() / 12.0);
-    const float decay = pp.decay->load();
+    const double inc = s->sampleRate / outputRate * std::pow (2.0, tune / 12.0);
 
     *voice = {};
     voice->sample = s;
-    voice->pad = pad;
+    voice->pad = tag;
     voice->active = true;
     voice->inc = inc;
     voice->stopAt = length;
@@ -370,14 +544,9 @@ void SFMPlayerProcessor::noteOnPad (int pad, float velocity)
         voice->envCoeff = (float) std::pow (0.001, inc / decayLength);
     }
 
-    const float vs = velSensParam->load();
-    const float gain = juce::Decibels::decibelsToGain (pp.level->load(), -59.9f) * ((1.0f - vs) + vs * velocity);
-    const float angle = (pp.pan->load() + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+    const float angle = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
     voice->gainL = gain * std::cos (angle) * juce::MathConstants<float>::sqrt2;
     voice->gainR = gain * std::sin (angle) * juce::MathConstants<float>::sqrt2;
-
-    activity.hits[(size_t) pad].fetch_add (1);
-    activity.velocity[(size_t) pad].store (velocity);
 }
 
 namespace

@@ -106,6 +106,42 @@ void Library::addPack (const juce::File& packDir)
         packs.push_back (std::move (pack));
 }
 
+SoundIndex scanSounds (const juce::File& packFolder)
+{
+    SoundIndex index;
+    for (auto& group : sortedChildren (packFolder.getChildFile ("WAV"), juce::File::findDirectories))
+    {
+        const auto groupName = stripNumberPrefix (group.getFileName());
+        if (! (groupName.containsIgnoreCase ("Individual") || groupName.endsWithIgnoreCase ("Hits")
+               || groupName.containsIgnoreCase ("One Shot")))
+            continue;
+
+        for (auto& categoryDir : sortedChildren (group, juce::File::findDirectories))
+        {
+            const auto category = stripNumberPrefix (categoryDir.getFileName());
+            auto files = categoryDir.findChildFiles (juce::File::findFiles, true, audioPattern, juce::File::FollowSymlinks::noCycles);
+            files.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.'); });
+            if (files.isEmpty())
+                continue;
+
+            std::sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
+            {
+                return a.getFullPathName().compareNatural (b.getFullPathName()) < 0;
+            });
+
+            index.categories.addIfNotAlreadyThere (category);
+            for (auto& f : files)
+            {
+                juce::StringArray parts;
+                for (auto dir = f.getParentDirectory(); dir != categoryDir && dir.isAChildOf (categoryDir); dir = dir.getParentDirectory())
+                    parts.insert (0, stripNumberPrefix (dir.getFileName()));
+                index.sounds.push_back ({ f, f.getFileNameWithoutExtension(), category, parts.joinIntoString (" / ") });
+            }
+        }
+    }
+    return index;
+}
+
 std::pair<int, int> Library::find (const juce::File& kitFolder) const
 {
     for (int p = 0; p < (int) packs.size(); ++p)

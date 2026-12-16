@@ -30,10 +30,21 @@ Each pack's cover (an image in `Docs/` with "art" in its name, such as `808 From
 - Click the banner or the cover in the header, or press `P`, to open the **pack browser**: a wall of covers built for large libraries. Type to filter, use the arrow keys and Enter to pick, Esc to close. The backdrop takes on the blurred art of the pack under the mouse. Picking a pack loads its first kit.
 - The cover also appears next to the kit name. The app's highlight colour is taken from the cover and fades over when you switch packs. Thumbnails are cached in `~/Library/Caches/SFM Player/art`.
 
+## Individual sounds
+The **Sounds** tab in the sidebar lists the current pack's `Individual Hits`. The chips filter by instrument (taken from the top-level folders), and the search box matches the name and the folder path, e.g. "tape decay". Selecting a sound plays it through a preview voice, so you can audition with the arrow keys.
+
+- **Drag a sound onto a pad** to replace it, or press Return to put it on the selected pad.
+- **Drop WAV/AIFF files from Finder** onto a pad. Several files fill consecutive pads.
+- **Drag a pad onto another pad** to swap them, with their level/pan/tune/decay/choke settings. Hold Option to copy instead.
+- Drag a sound or pad **out of the window** to copy the file into a DAW or Finder.
+- **Right-click a pad** to revert it to the kit's sound, clear it, or show it in Finder.
+
+Edited pads get a dot, and the header shows EDITED and a **Revert** button. Edits are saved with the app state or DAW session. Switching kits starts from the kit as mapped.
+
 ## Playing
 | | |
 |---|---|
-| Pads | Pad 1 is bottom-left (MPC layout). Click a pad to play and select it. Drag a pad to copy its WAV into your DAW or Finder. |
+| Pads | Pad 1 is bottom-left (MPC layout). Click a pad to play and select it. |
 | Keyboard | `Z X C V` / `A S D F` / `Q W E R` / `1 2 3 4` (bottom to top row). `[` and `]` step to the previous/next kit. |
 | Browser | Pick a pack (banner or `P`), then a kit. Arrow keys in the kit list load kits as you move, so you can audition quickly. |
 | MIDI | The standalone app opens every MIDI input automatically, including devices you plug in later. Pad 1 is note 36 (C1) by default; change it with the *Pad 1 =* menu (choose 60 to match the SFZ/Kontakt mapping). A program change selects kit N of the current pack. Note-offs are ignored (one-shots). |

@@ -58,6 +58,39 @@ Classification classify (const juce::String& fileStem)
     return { first.substring (0, 3).toUpperCase(), Family::Other };
 }
 
+Family familyForCategory (const juce::String& folderName)
+{
+    const auto n = folderName.toLowerCase();
+    auto has = [&n] (const char* w) { return n.contains (w); };
+    if (has ("bass drum") || has ("kick"))                       return Family::Kick;
+    if (has ("snare"))                                           return Family::Snare;
+    if (has ("clap"))                                            return Family::Clap;
+    if (has ("rim"))                                             return Family::Rim;
+    if (has ("tom"))                                             return Family::Tom;
+    if (has ("hh") || has ("hat"))                               return Family::HiHat;
+    if (has ("cym") || has ("ride") || has ("crash"))            return Family::Cymbal;
+    if (has ("fx") || has ("effect"))                            return Family::FX;
+    if (has ("conga") || has ("bongo") || has ("clave") || has ("marac") || has ("cowbell") || has ("shaker")
+        || has ("tamb") || has ("perc") || has ("block") || has ("bell") || has ("cabasa"))
+        return Family::Perc;
+    return Family::Other;
+}
+
+juce::String shortCategoryLabel (const juce::String& folderName)
+{
+    static const std::pair<const char*, const char*> names[] = {
+        { "bass drum", "Kick" }, { "snare drum", "Snare" }, { "hand clap", "Clap" }, { "rim shot", "Rim" },
+        { "closed hh", "CH" }, { "open hh", "OH" }, { "hi hat", "Hats" }, { "hihat", "Hats" },
+        { "cymbal", "Cym" }, { "tambourine", "Tamb" }, { "percussion", "Perc" }, { "maracas", "Maraca" },
+        { "low tom", "Lo Tom" }, { "low conga", "Lo Conga" }
+    };
+    const auto lower = folderName.toLowerCase().trim();
+    for (auto& [from, to] : names)
+        if (lower == from)
+            return to;
+    return folderName.trim();
+}
+
 //==============================================================================
 namespace
 {
@@ -215,31 +248,40 @@ std::unique_ptr<KitData> loadKit (const juce::File& folder, const juce::File& sf
             continue;
         }
 
-        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (e.file));
-        if (reader == nullptr || reader->lengthInSamples <= 0)
-            continue;
-
-        auto length = reader->lengthInSamples;
-        if (e.end > 0)
-            length = juce::jmin (length, e.end + 1);
-        length = juce::jmin (length, (juce::int64) (reader->sampleRate * 60.0)); // sanity cap: 60 s
-
-        auto s = std::make_unique<PadSample>();
-        const int channels = (int) juce::jlimit (1u, 2u, reader->numChannels);
-        s->audio.setSize (channels, (int) length);
-        reader->read (&s->audio, 0, (int) length, 0, true, channels > 1);
-        s->sampleRate = reader->sampleRate;
-        s->name = e.file.getFileNameWithoutExtension();
-        s->code = e.cls.code;
-        s->family = e.cls.family;
-        s->file = e.file;
-        s->sfzKey = e.key;
-        s->peaks = computePeaks (s->audio, 400);
-
-        kit->pads[(size_t) pad++] = std::move (s);
+        if (auto s = loadSample (e.file, formats, e.end))
+        {
+            s->sfzKey = e.key;
+            kit->originalFiles[(size_t) pad] = e.file;
+            kit->pads[(size_t) pad++] = std::move (s);
+        }
     }
 
     return kit;
+}
+
+std::shared_ptr<PadSample> loadSample (const juce::File& file, juce::AudioFormatManager& formats, juce::int64 end)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr || reader->lengthInSamples <= 0)
+        return nullptr;
+
+    auto length = reader->lengthInSamples;
+    if (end > 0)
+        length = juce::jmin (length, end + 1);
+    length = juce::jmin (length, (juce::int64) (reader->sampleRate * 60.0)); // sanity cap: 60 s
+
+    auto s = std::make_shared<PadSample>();
+    const int channels = (int) juce::jlimit (1u, 2u, reader->numChannels);
+    s->audio.setSize (channels, (int) length);
+    reader->read (&s->audio, 0, (int) length, 0, true, channels > 1);
+    s->sampleRate = reader->sampleRate;
+    s->name = file.getFileNameWithoutExtension();
+    const auto cls = classify (s->name);
+    s->code = cls.code;
+    s->family = cls.family;
+    s->file = file;
+    s->peaks = computePeaks (s->audio, 400);
+    return s;
 }
 
 } // namespace sfm

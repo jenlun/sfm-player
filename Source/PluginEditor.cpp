@@ -168,12 +168,15 @@ Pad::Pad (int i) : index (i)
     setRepaintsOnMouseActivity (true);
 }
 
-void Pad::setSample (const sfm::PadSample* s, const juce::String& note, const juce::String& key)
+void Pad::setSample (const sfm::PadSample* s, const juce::String& note, const juce::String& key, bool isModified)
 {
     sample = s;
     noteName = note;
     keyHint = key;
-    setTooltip (s != nullptr ? s->file.getFullPathName() + "\n\nClick to play, drag to copy the file into your DAW or Finder." : juce::String());
+    modified = isModified;
+    setTooltip (s != nullptr ? s->file.getFullPathName()
+                                   + "\n\nDrag onto another pad to swap (hold Option to copy), or out to Finder/DAW. Right-click for more."
+                             : juce::String ("Drop a sound here"));
     repaint();
 }
 
@@ -210,7 +213,12 @@ void Pad::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r, corner, 1.0f);
         g.setColour (colours::faint);
         g.setFont (font (12.0f));
-        g.drawText ("empty", r, juce::Justification::centred);
+        g.drawText (dropHover ? "drop here" : "empty", r, juce::Justification::centred);
+        if (dropHover)
+        {
+            g.setColour (findColour (accentColourId));
+            g.drawRoundedRectangle (r.reduced (1.0f), corner, 2.5f);
+        }
         return;
     }
 
@@ -228,8 +236,18 @@ void Pad::paint (juce::Graphics& g)
     g.fillRoundedRectangle (r.removeFromBottom (4.0f).reduced (corner * 0.6f, 0.0f).translated (0.0f, -3.0f), 2.0f);
     r = getLocalBounds().toFloat().reduced (1.0f);
 
-    g.setColour (selected ? colours::text.withAlpha (0.85f) : colours::outline);
-    g.drawRoundedRectangle (r, corner, selected ? 2.0f : 1.0f);
+    if (dropHover)
+    {
+        g.setColour (findColour (accentColourId).withAlpha (0.18f));
+        g.fillRoundedRectangle (r, corner);
+        g.setColour (findColour (accentColourId));
+        g.drawRoundedRectangle (r.reduced (1.0f), corner, 2.5f);
+    }
+    else
+    {
+        g.setColour (selected ? colours::text.withAlpha (0.85f) : colours::outline);
+        g.drawRoundedRectangle (r, corner, selected ? 2.0f : 1.0f);
+    }
 
     const bool lit = flash > 0.4f;
     auto content = r.reduced (12.0f, 10.0f);
@@ -238,6 +256,14 @@ void Pad::paint (juce::Graphics& g)
     g.setColour (lit ? juce::Colours::black.withAlpha (0.85f) : fc);
     g.setFont (font (20.0f, true));
     g.drawText (sample->code, top, juce::Justification::centredLeft, false);
+
+    if (modified)
+    {
+        // edited pad: a small dot after the instrument code
+        const float x = top.getX() + juce::GlyphArrangement::getStringWidth (font (20.0f, true), sample->code) + 7.0f;
+        g.setColour (lit ? juce::Colours::black.withAlpha (0.6f) : colours::text.withAlpha (0.75f));
+        g.fillEllipse (x, top.getCentreY() - 3.0f, 6.0f, 6.0f);
+    }
 
     g.setColour (lit ? juce::Colours::black.withAlpha (0.6f) : colours::dim);
     g.setFont (font (11.0f));
@@ -264,17 +290,61 @@ void Pad::paint (juce::Graphics& g)
 void Pad::mouseDown (const juce::MouseEvent& e)
 {
     dragged = false;
-    if (onPress != nullptr && ! e.mods.isPopupMenu())
+    if (e.mods.isPopupMenu())
+    {
+        if (onMenu != nullptr)
+            onMenu (index);
+        return;
+    }
+    if (onPress != nullptr)
         onPress (index, 0.85f);
 }
 
 void Pad::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! dragged && sample != nullptr && e.getDistanceFromDragStart() > 8)
+    if (! dragged && sample != nullptr && ! e.mods.isPopupMenu() && e.getDistanceFromDragStart() > 6)
     {
         dragged = true;
-        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ sample->file.getFullPathName() }, false, this);
+        // inside the window: drop on another pad; outside: the editor turns it into a file drag
+        if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this))
+            container->startDragging (drag::pad (index), this);
     }
+}
+
+bool Pad::isInterestedInDragSource (const SourceDetails& details)
+{
+    const auto d = details.description.toString();
+    return d.startsWith ("sound:") || (d.startsWith ("pad:") && d.fromFirstOccurrenceOf (":", false, false).getIntValue() != index);
+}
+
+void Pad::itemDropped (const SourceDetails& details)
+{
+    setDropHover (false);
+    const auto d = details.description.toString();
+    if (d.startsWith ("sound:") && onDropFiles != nullptr)
+        onDropFiles (index, { d.fromFirstOccurrenceOf (":", false, false) });
+    else if (d.startsWith ("pad:") && onDropPad != nullptr)
+        onDropPad (d.fromFirstOccurrenceOf (":", false, false).getIntValue(), index,
+                   juce::ModifierKeys::currentModifiers.isAltDown());
+}
+
+bool Pad::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files)
+        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;mp3;ogg"))
+            return true;
+    return false;
+}
+
+void Pad::filesDropped (const juce::StringArray& files, int, int)
+{
+    setDropHover (false);
+    juce::StringArray audio;
+    for (auto& f : files)
+        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;mp3;ogg"))
+            audio.add (f);
+    if (! audio.isEmpty() && onDropFiles != nullptr)
+        onDropFiles (index, audio);
 }
 
 //==============================================================================
@@ -413,6 +483,19 @@ Browser::Browser (SFMPlayerProcessor& p, ArtCache& a) : processor (p), art (a)
     kitList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (kitList);
 
+    soundList.setRowHeight (36);
+    soundList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    addChildComponent (soundList);
+
+    search.setTextToShowWhenEmpty ("Search sounds", colours::faint);
+    search.setFont (font (13.0f));
+    search.setIndents (8, 6);
+    search.setColour (juce::TextEditor::backgroundColourId, colours::raised.withAlpha (0.85f));
+    search.onTextChange = [this] { refilterSounds(); };
+    search.onReturnKey = [this] { soundList.grabKeyboardFocus(); if (soundList.getSelectedRow() < 0) soundList.selectRow (0); };
+    search.onEscapeKey = [this] { search.clear(); refilterSounds(); soundList.grabKeyboardFocus(); };
+    addChildComponent (search);
+
     chooseButton.onClick = [this] { if (onChooseFolder) onChooseFolder(); };
     addChildComponent (chooseButton);
 }
@@ -443,7 +526,172 @@ void Browser::refresh()
 
     chooseButton.setVisible (lib.isEmpty());
     kitList.repaint();
+    if (mode == Mode::sounds)
+        ensureSoundIndex();
     repaint();
+}
+
+//==============================================================================
+void Browser::setMode (Mode m)
+{
+    mode = m;
+    kitList.setVisible (mode == Mode::kits);
+    soundList.setVisible (mode == Mode::sounds);
+    search.setVisible (mode == Mode::sounds);
+    if (mode == Mode::sounds)
+        ensureSoundIndex();
+    resized();
+    repaint();
+    focusKits();
+}
+
+void Browser::ensureSoundIndex()
+{
+    auto* pack = shownPackPtr();
+    const auto key = pack != nullptr ? pack->folder.getFullPathName() : juce::String();
+    if (key == soundsPack && sounds != nullptr)
+        return;
+
+    soundsPack = key;
+    sounds = nullptr;
+    if (pack != nullptr)
+    {
+        auto it = soundIndexes.find (key);
+        if (it == soundIndexes.end())
+            it = soundIndexes.emplace (key, sfm::scanSounds (pack->folder)).first;
+        sounds = &it->second;
+    }
+    if (sounds == nullptr || ! sounds->categories.contains (category))
+        category = {};
+    refilterSounds();
+    resized();
+}
+
+void Browser::refilterSounds()
+{
+    visibleSounds.clear();
+    if (sounds != nullptr)
+    {
+        auto tokens = juce::StringArray::fromTokens (search.getText().toLowerCase(), " ", "");
+        tokens.removeEmptyStrings();
+        for (int i = 0; i < (int) sounds->sounds.size(); ++i)
+        {
+            auto& s = sounds->sounds[(size_t) i];
+            if (category.isNotEmpty() && s.category != category)
+                continue;
+            const auto haystack = (s.name + " " + s.path + " " + s.category).toLowerCase();
+            bool all = true;
+            for (auto& t : tokens)
+                all = all && haystack.contains (t);
+            if (all)
+                visibleSounds.push_back (i);
+        }
+    }
+    soundModel.lastRow = -1;
+    soundList.deselectAllRows();
+    soundList.updateContent();
+    soundList.setVerticalPosition (0.0);
+    soundList.repaint();
+    repaint (tabsArea);
+    repaint (hintArea);
+}
+
+const sfm::SoundRef* Browser::soundAt (int row) const
+{
+    return sounds != nullptr && row >= 0 && row < (int) visibleSounds.size() ? &sounds->sounds[(size_t) visibleSounds[(size_t) row]] : nullptr;
+}
+
+int Browser::layoutChips (juce::Rectangle<int> area)
+{
+    chips.clear();
+    if (sounds == nullptr || sounds->categories.isEmpty())
+        return 0;
+
+    const int h = 20, gap = 4;
+    int x = area.getX(), y = area.getY();
+    auto add = [&] (const juce::String& cat, const juce::String& label)
+    {
+        const int w = (int) juce::GlyphArrangement::getStringWidth (font (11.0f, true), label) + 14;
+        if (x + w > area.getRight() && x > area.getX())
+        {
+            x = area.getX();
+            y += h + gap;
+        }
+        chips.push_back ({ { x, y, w, h }, cat });
+        x += w + gap;
+    };
+    add ({}, "All");
+    for (auto& c : sounds->categories)
+        add (c, sfm::shortCategoryLabel (c));
+    return y + h - area.getY();
+}
+
+void Browser::previewRow (int row)
+{
+    if (auto* s = soundAt (row); s != nullptr && onPreview)
+    {
+        onPreview (s->file);
+        soundModel.lastRow = row;
+        soundModel.lastTime = juce::Time::getMillisecondCounter();
+    }
+}
+
+int Browser::SoundModel::getNumRows()   { return (int) owner.visibleSounds.size(); }
+
+void Browser::SoundModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    auto* s = owner.soundAt (row);
+    if (s == nullptr)
+        return;
+    auto r = juce::Rectangle<int> (w, h).reduced (4, 1);
+    const auto accent = owner.findColour (accentColourId);
+    if (selected)
+    {
+        g.setColour (accent.withAlpha (0.18f));
+        g.fillRoundedRectangle (r.toFloat(), 5.0f);
+    }
+    g.setColour (familyColour (sfm::familyForCategory (s->category)).withAlpha (selected ? 1.0f : 0.7f));
+    g.fillRoundedRectangle (r.toFloat().removeFromLeft (3.0f).reduced (0.0f, 7.0f), 1.5f);
+
+    auto t = r.reduced (10, 3);
+    g.setColour (selected ? colours::text : colours::text.withAlpha (0.85f));
+    g.setFont (font (12.5f, selected));
+    g.drawText (s->name, t.removeFromTop (t.getHeight() / 2 + 1), juce::Justification::bottomLeft, true);
+    g.setColour (colours::text.withAlpha (0.42f));
+    g.setFont (font (10.5f));
+    const auto where = owner.category.isEmpty() ? (s->path.isEmpty() ? s->category : s->category + " / " + s->path) : s->path;
+    g.drawText (where, t, juce::Justification::topLeft, true);
+}
+
+void Browser::SoundModel::selectedRowsChanged (int row)
+{
+    if (! owner.syncing && row >= 0)
+        owner.previewRow (row);
+}
+
+void Browser::SoundModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
+{
+    // clicking the selected row again replays it (selection changes already played it)
+    if (! e.mods.isPopupMenu() && (row != lastRow || juce::Time::getMillisecondCounter() - lastTime > 200))
+        owner.previewRow (row);
+}
+
+void Browser::SoundModel::returnKeyPressed (int row)
+{
+    if (auto* s = owner.soundAt (row); s != nullptr && owner.onAssign)
+        owner.onAssign (s->file);
+}
+
+juce::var Browser::SoundModel::getDragSourceDescription (const juce::SparseSet<int>& rows)
+{
+    auto* s = rows.isEmpty() ? nullptr : owner.soundAt (rows[0]);
+    return s != nullptr ? juce::var (drag::sound (s->file)) : juce::var();
+}
+
+juce::String Browser::SoundModel::getTooltipForRow (int row)
+{
+    auto* s = owner.soundAt (row);
+    return s != nullptr ? s->file.getFullPathName() : juce::String();
 }
 
 int Browser::KitModel::getNumRows()
@@ -544,12 +792,73 @@ void Browser::paint (juce::Graphics& g)
         g.drawText (juce::String ((int) pack->kits.size()) + " kits", text.removeFromTop (18), juce::Justification::topLeft);
         g.setColour (bannerHover ? findColour (accentColourId) : colours::text.withAlpha (0.45f));
         g.setFont (font (11.5f, true));
-        g.drawText (juce::String ((int) processor.getLibrary().getPacks().size()) + " packs  >", text, juce::Justification::bottomLeft);
+        const int numPacks = (int) processor.getLibrary().getPacks().size();
+        g.drawText (juce::String (numPacks) + (numPacks == 1 ? " pack  >" : " packs  >"), text, juce::Justification::bottomLeft);
     }
 
-    g.setFont (font (10.5f, true));
-    g.setColour (colours::dim);
-    g.drawText ("KITS", kitHeader, juce::Justification::centredLeft);
+    // tabs
+    {
+        const auto accent = findColour (accentColourId);
+        auto drawTab = [&] (juce::Rectangle<int> r, const juce::String& label, const juce::String& count, bool active)
+        {
+            g.setFont (font (11.0f, true));
+            g.setColour (active ? colours::text : colours::dim);
+            const int labelW = (int) juce::GlyphArrangement::getStringWidth (font (11.0f, true), label);
+            g.drawText (label, r, juce::Justification::centredLeft);
+            if (count.isNotEmpty())
+            {
+                g.setFont (font (10.5f));
+                g.setColour (colours::faint);
+                g.drawText (count, r.withTrimmedLeft (labelW + 6), juce::Justification::centredLeft);
+            }
+            if (active)
+            {
+                g.setColour (accent);
+                g.fillRoundedRectangle ((float) r.getX(), (float) r.getBottom() - 2.0f, (float) labelW, 2.0f, 1.0f);
+            }
+        };
+        auto* pack = shownPackPtr();
+        drawTab (kitsTab, "KITS", pack != nullptr ? juce::String ((int) pack->kits.size()) : juce::String(), mode == Mode::kits);
+        const auto soundCount = mode == Mode::sounds && sounds != nullptr
+                                    ? (visibleSounds.size() == sounds->sounds.size() ? juce::String ((int) sounds->sounds.size())
+                                                                                     : juce::String ((int) visibleSounds.size()) + "/" + juce::String ((int) sounds->sounds.size()))
+                                    : juce::String();
+        drawTab (soundsTab, "SOUNDS", soundCount, mode == Mode::sounds);
+    }
+
+    if (mode == Mode::sounds)
+    {
+        for (auto& [r, cat] : chips)
+        {
+            const bool on = cat == category;
+            const auto c = cat.isEmpty() ? findColour (accentColourId) : familyColour (sfm::familyForCategory (cat));
+            const auto rf = r.toFloat();
+            if (on)
+            {
+                g.setColour (c);
+                g.fillRoundedRectangle (rf, rf.getHeight() * 0.5f);
+            }
+            else
+            {
+                g.setColour (colours::raised.withAlpha (0.8f));
+                g.fillRoundedRectangle (rf, rf.getHeight() * 0.5f);
+                g.setColour (c.withAlpha (0.35f));
+                g.drawRoundedRectangle (rf.reduced (0.5f), rf.getHeight() * 0.5f, 1.0f);
+            }
+            g.setColour (on ? juce::Colours::black.withAlpha (0.85f) : c.interpolatedWith (colours::text, 0.35f));
+            g.setFont (font (11.0f, true));
+            g.drawText (cat.isEmpty() ? juce::String ("All") : sfm::shortCategoryLabel (cat), r, juce::Justification::centred);
+        }
+
+        g.setColour (colours::faint);
+        g.setFont (font (11.0f));
+        if (sounds != nullptr && sounds->sounds.empty())
+            g.drawFittedText ("This pack has no Individual Hits folder.", soundList.getBounds().reduced (16, 0).withHeight (40),
+                              juce::Justification::centred, 2);
+        else
+            g.drawText ("Drag onto a pad, or press Return for pad " + juce::String (getTargetPad ? getTargetPad() + 1 : 1),
+                        hintArea, juce::Justification::centred);
+    }
 
     if (processor.getLibrary().isEmpty())
     {
@@ -565,6 +874,19 @@ void Browser::paint (juce::Graphics& g)
 
 void Browser::mouseDown (const juce::MouseEvent& e)
 {
+    const auto pos = e.getPosition();
+    if (kitsTab.contains (pos))  { setMode (Mode::kits); return; }
+    if (soundsTab.contains (pos)) { setMode (Mode::sounds); return; }
+    if (mode == Mode::sounds)
+        for (auto& [r, cat] : chips)
+            if (r.contains (pos))
+            {
+                category = (category == cat ? juce::String() : cat);
+                refilterSounds();
+                repaint();
+                return;
+            }
+
     if (banner.expanded (4).contains (e.getPosition()) && shownPackPtr() != nullptr && onBrowsePacks)
         onBrowsePacks();
 }
@@ -590,9 +912,22 @@ void Browser::resized()
     auto r = getLocalBounds().reduced (14, 14);
     banner = r.removeFromTop (96);
     r.removeFromTop (18);
-    kitHeader = r.removeFromTop (18).withTrimmedLeft (6);
-    r.removeFromTop (4);
+    tabsArea = r.removeFromTop (20).withTrimmedLeft (6);
+    kitsTab = tabsArea.withWidth (70);
+    soundsTab = tabsArea.withTrimmedLeft (84).withWidth (110);
+    r.removeFromTop (8);
+
     kitList.setBounds (r.withTrimmedLeft (-4).withTrimmedRight (-4));
+
+    auto s = r;
+    search.setBounds (s.removeFromTop (28));
+    s.removeFromTop (10);
+    const int chipsH = layoutChips (s);
+    s.removeFromTop (chipsH + (chipsH > 0 ? 10 : 0));
+    hintArea = s.removeFromBottom (20);
+    s.removeFromBottom (4);
+    soundList.setBounds (s.withTrimmedLeft (-4).withTrimmedRight (-4));
+
     chooseButton.setBounds (kitList.getBounds().withSizeKeepingCentre (200, 32).translated (0, 24));
 }
 
@@ -893,8 +1228,24 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
             processor.triggerPad (pad, vel);
             selectPad (pad);
         };
+        pads[(size_t) i]->onDropFiles = [this] (int pad, const juce::StringArray& files) { dropFilesOnPads (pad, files); };
+        pads[(size_t) i]->onDropPad = [this] (int from, int to, bool copy)
+        {
+            processor.movePad (from, to, copy);
+            selectPad (to);
+            processor.triggerPad (to, 0.85f);
+        };
+        pads[(size_t) i]->onMenu = [this] (int pad) { showPadMenu (pad); };
         addAndMakeVisible (*pads[(size_t) i]);
     }
+
+    browser.onPreview = [this] (const juce::File& f) { processor.previewFile (f); };
+    browser.onAssign = [this] (const juce::File& f) { dropFilesOnPads (selectedPad, { f.getFullPathName() }); };
+    browser.getTargetPad = [this] { return selectedPad; };
+
+    revertButton.setTooltip ("Undo all pad edits in this kit");
+    revertButton.onClick = [this] { processor.revertKit(); };
+    addChildComponent (revertButton);
 
     libraryButton.onClick = [this] { showLibraryMenu(); };
     libraryButton.setTooltip ("Sample library folder");
@@ -961,8 +1312,17 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
         juce::Timer::callAfterDelay (1500, [safe = juce::Component::SafePointer<SFMPlayerEditor> (this), snap]
         {
             if (safe == nullptr) return;
-            if (juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_MODE", {}) == "packs")
+            const auto mode = juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_MODE", {});
+            if (mode == "packs")
                 safe->packBrowser.open();
+            if (mode == "sounds")
+            {
+                safe->browser.showSounds();
+                const auto file = juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_PAD_FILE", {});
+                if (file.isNotEmpty())
+                    safe->dropFilesOnPads (2, { file });
+                safe->processor.movePad (0, 5, false);
+            }
             safe->processor.triggerPad (0, 1.0f);
             safe->processor.triggerPad (6, 0.6f);
             juce::Timer::callAfterDelay (400, [safe, snap]
@@ -1027,7 +1387,9 @@ void SFMPlayerEditor::refreshKit()
 
     for (int i = 0; i < sfm::numPads; ++i)
         pads[(size_t) i]->setSample (kit != nullptr ? kit->pads[(size_t) i].get() : nullptr,
-                                     noteName (base + i), juce::String::charToString ((juce::juce_wchar) padKeys[i]));
+                                     noteName (base + i), juce::String::charToString ((juce::juce_wchar) padKeys[i]),
+                                     kit != nullptr && kit->isPadModified (i));
+    revertButton.setVisible (kit != nullptr && kit->isModified());
 
     auto root = processor.getLibrary().getRoot();
     libraryButton.setButtonText (root == juce::File() ? "Choose library..." : root.getFileName());
@@ -1144,9 +1506,56 @@ void SFMPlayerEditor::showLibraryMenu()
 }
 
 //==============================================================================
+void SFMPlayerEditor::dropFilesOnPads (int pad, const juce::StringArray& files)
+{
+    // several files fill consecutive pads
+    int target = pad;
+    for (auto& f : files)
+    {
+        if (target >= sfm::numPads)
+            break;
+        if (processor.replacePad (target, juce::File (f)))
+            ++target;
+    }
+    if (target > pad)
+    {
+        selectPad (pad);
+        processor.triggerPad (pad, 0.85f);
+    }
+}
+
+void SFMPlayerEditor::showPadMenu (int pad)
+{
+    selectPad (pad);
+    juce::PopupMenu menu;
+    const bool hasSample = kit != nullptr && kit->pads[(size_t) pad] != nullptr;
+    const bool modified = kit != nullptr && kit->isPadModified (pad);
+    menu.addSectionHeader ("Pad " + juce::String (pad + 1));
+    menu.addItem ("Revert to the kit's sound", modified, false, [this, pad] { processor.revertPad (pad); });
+    menu.addItem ("Clear pad", hasSample, false, [this, pad] { processor.clearPad (pad); });
+    menu.addSeparator();
+    menu.addItem ("Show in Finder", hasSample, false, [f = hasSample ? kit->pads[(size_t) pad]->file : juce::File()] { f.revealToUser(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pads[(size_t) pad].get()));
+}
+
+bool SFMPlayerEditor::shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails& details,
+                                                             juce::StringArray& files, bool& canMoveFiles)
+{
+    // a sound or pad dragged out of the window becomes a file drag (e.g. into a DAW or Finder)
+    const auto d = details.description.toString();
+    canMoveFiles = false;
+    if (d.startsWith ("sound:"))
+        files.add (d.fromFirstOccurrenceOf (":", false, false));
+    else if (d.startsWith ("pad:") && kit != nullptr)
+        if (auto f = kit->padFile (d.fromFirstOccurrenceOf (":", false, false).getIntValue()); f.existsAsFile())
+            files.add (f.getFullPathName());
+    return ! files.isEmpty();
+}
+
+//==============================================================================
 bool SFMPlayerEditor::keyPressed (const juce::KeyPress& key)
 {
-    if (packBrowser.isVisible())
+    if (packBrowser.isVisible() || browser.isTyping())
         return false;
 
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
@@ -1160,7 +1569,7 @@ bool SFMPlayerEditor::keyPressed (const juce::KeyPress& key)
 
 bool SFMPlayerEditor::keyStateChanged (bool)
 {
-    if (packBrowser.isVisible())
+    if (packBrowser.isVisible() || browser.isTyping())
         return false;
 
     bool used = false;
@@ -1224,10 +1633,18 @@ void SFMPlayerEditor::paint (juce::Graphics& g)
         }
         g.setColour (colours::dim);
         g.setFont (font (11.0f, true));
-        g.drawText (kit->packName.toUpperCase(), t.removeFromTop (t.getHeight() / 2).withTrimmedBottom (1), juce::Justification::bottomLeft, true);
+        auto packLine = t.removeFromTop (t.getHeight() / 2).withTrimmedBottom (1);
+        g.drawText (kit->packName.toUpperCase(), packLine, juce::Justification::bottomLeft, true);
+        if (kit->isModified())
+        {
+            const int x = packLine.getX() + (int) juce::GlyphArrangement::getStringWidth (font (11.0f, true), kit->packName.toUpperCase()) + 8;
+            g.setColour (findColour (ui::accentColourId));
+            g.drawText ("EDITED", packLine.withLeft (x), juce::Justification::bottomLeft, false);
+        }
         g.setColour (colours::text);
         g.setFont (font (17.0f, true));
         g.drawText (kit->name, t.withTrimmedTop (1), juce::Justification::topLeft, true);
+
     }
 
     // inspector panel
@@ -1306,6 +1723,13 @@ void SFMPlayerEditor::resized()
     nextKit.setBounds (bar.removeFromLeft (32));
     bar.removeFromLeft (14);
     kitTitleArea = bar.withY (topBar.getY() + 8).withHeight (topBar.getHeight() - 16);
+    {
+        // Revert sits right after the kit name (inside the title area, so the name never gets squeezed)
+        const int coverW = (headerArt && headerArt->thumb.isValid()) ? kitTitleArea.getHeight() + 12 : 0;
+        const int nameW = kit != nullptr ? (int) juce::GlyphArrangement::getStringWidth (ui::font (17.0f, true), kit->name) : 0;
+        const int x = juce::jmin (kitTitleArea.getX() + coverW + nameW + 14, kitTitleArea.getRight() - 64);
+        revertButton.setBounds (x, kitTitleArea.getBottom() - 25, 64, 24);
+    }
 
     r = r.reduced (16, 0).withTrimmedBottom (16);
     packBrowser.setBounds (getLocalBounds().withTrimmedTop (topBar.getBottom()));

@@ -39,27 +39,51 @@ namespace ui
         void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
     };
 
-    /** One drum pad. */
-    class Pad : public juce::Component, public juce::SettableTooltipClient
+    /** Drag descriptions: "sound:<path>" from the sound list, "pad:<index>" from a pad. */
+    namespace drag
+    {
+        inline juce::String sound (const juce::File& f)   { return "sound:" + f.getFullPathName(); }
+        inline juce::String pad (int index)                { return "pad:" + juce::String (index); }
+    }
+
+    /** One drum pad. Accepts sounds from the list, other pads and audio files from Finder. */
+    class Pad : public juce::Component,
+                public juce::SettableTooltipClient,
+                public juce::DragAndDropTarget,
+                public juce::FileDragAndDropTarget
     {
     public:
         explicit Pad (int index);
-        void setSample (const sfm::PadSample*, const juce::String& noteName, const juce::String& keyHint);
+        void setSample (const sfm::PadSample*, const juce::String& noteName, const juce::String& keyHint, bool modified);
         void setSelected (bool);
         void hit (float velocity);
         bool decayFlash();   // returns true if it needs a repaint
 
         std::function<void (int pad, float velocity)> onPress;
+        std::function<void (int pad, const juce::StringArray& files)> onDropFiles;
+        std::function<void (int from, int to, bool copy)> onDropPad;
+        std::function<void (int pad)> onMenu;
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
 
+        bool isInterestedInDragSource (const SourceDetails&) override;
+        void itemDragEnter (const SourceDetails&) override   { setDropHover (true); }
+        void itemDragExit (const SourceDetails&) override    { setDropHover (false); }
+        void itemDropped (const SourceDetails&) override;
+        bool isInterestedInFileDrag (const juce::StringArray&) override;
+        void fileDragEnter (const juce::StringArray&, int, int) override { setDropHover (true); }
+        void fileDragExit (const juce::StringArray&) override            { setDropHover (false); }
+        void filesDropped (const juce::StringArray&, int, int) override;
+
     private:
+        void setDropHover (bool h)  { if (h != dropHover) { dropHover = h; repaint(); } }
+
         const int index;
         const sfm::PadSample* sample = nullptr;
         juce::String noteName, keyHint;
-        bool selected = false, dragged = false;
+        bool selected = false, dragged = false, modified = false, dropHover = false;
         float flash = 0.0f;
     };
 
@@ -103,15 +127,20 @@ namespace ui
     /** Draws an image scaled to fill the area, cropping what overflows. */
     void drawImageFill (juce::Graphics&, const juce::Image&, juce::Rectangle<float> area, float opacity = 1.0f);
 
-    /** Sidebar: the current pack as a banner, and its kits over a blurred copy of the cover.
-        Selecting a kit loads it right away, so arrow keys audition kits. */
+    /** Sidebar: the current pack as a banner, and below it either its kits or its individual sounds,
+        over a blurred copy of the cover. Selecting a kit loads it right away, so arrow keys audition kits;
+        sounds play when selected and can be dragged onto pads. */
     class Browser : public juce::Component
     {
     public:
         Browser (SFMPlayerProcessor&, ArtCache&);
         void refresh();
-        void focusKits()        { kitList.grabKeyboardFocus(); }
+        void focusKits()        { (mode == Mode::kits ? (juce::Component&) kitList : (juce::Component&) soundList).grabKeyboardFocus(); }
+        bool isTyping() const   { return search.hasKeyboardFocus (true); }
         std::function<void()> onChooseFolder, onBrowsePacks;
+        std::function<void (const juce::File&)> onPreview, onAssign;
+        std::function<int()> getTargetPad;
+        void showSounds()       { setMode (Mode::sounds); }
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -130,16 +159,47 @@ namespace ui
             Browser& owner;
         };
 
+        struct SoundModel : juce::ListBoxModel
+        {
+            explicit SoundModel (Browser& b) : owner (b) {}
+            int getNumRows() override;
+            void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+            void selectedRowsChanged (int row) override;
+            void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+            void returnKeyPressed (int row) override;
+            juce::var getDragSourceDescription (const juce::SparseSet<int>& rows) override;
+            juce::String getTooltipForRow (int row) override;
+            Browser& owner;
+            int lastRow = -1;
+            juce::uint32 lastTime = 0;
+        };
+
+        enum class Mode { kits, sounds };
+        void setMode (Mode);
+        void ensureSoundIndex();
+        void refilterSounds();
+        int layoutChips (juce::Rectangle<int> area);
+        const sfm::SoundRef* soundAt (int row) const;
         const sfm::Pack* shownPackPtr() const;
+        void previewRow (int row);
 
         SFMPlayerProcessor& processor;
         ArtCache& art;
         KitModel kitModel { *this };
-        juce::ListBox kitList { "Kits", &kitModel };
+        SoundModel soundModel { *this };
+        juce::ListBox kitList { "Kits", &kitModel }, soundList { "Sounds", &soundModel };
+        juce::TextEditor search;
         juce::TextButton chooseButton { "Choose sample folder..." };
         int shownPack = -1;
         bool syncing = false, bannerHover = false;
-        juce::Rectangle<int> banner, kitHeader;
+        Mode mode = Mode::kits;
+        juce::Rectangle<int> banner, tabsArea, kitsTab, soundsTab, hintArea;
+
+        std::map<juce::String, sfm::SoundIndex> soundIndexes;   // per pack folder, scanned on first use
+        const sfm::SoundIndex* sounds = nullptr;
+        juce::String soundsPack, category;
+        std::vector<int> visibleSounds;
+        std::vector<std::pair<juce::Rectangle<int>, juce::String>> chips;   // "" = all
     };
 
     /** Full-window wall of pack covers for picking a pack. Scales to many packs: type to filter,
@@ -194,6 +254,7 @@ namespace ui
 
 //==============================================================================
 class SFMPlayerEditor : public juce::AudioProcessorEditor,
+                        public juce::DragAndDropContainer,
                         private juce::ChangeListener,
                         private juce::Timer
 {
@@ -207,7 +268,13 @@ public:
     bool keyStateChanged (bool isKeyDown) override;
     void mouseDown (const juce::MouseEvent&) override;
 
+protected:
+    bool shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails&,
+                                                juce::StringArray& files, bool& canMoveFiles) override;
+
 private:
+    void showPadMenu (int pad);
+    void dropFilesOnPads (int pad, const juce::StringArray& files);
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void refreshKit();
@@ -231,7 +298,7 @@ private:
     int selectedPad = 0;
 
     // top bar
-    juce::TextButton libraryButton, prevKit { "<" }, nextKit { ">" }, audioButton { "Audio/MIDI" };
+    juce::TextButton libraryButton, prevKit { "<" }, nextKit { ">" }, audioButton { "Audio/MIDI" }, revertButton { "Revert" };
     ui::MidiLight midiLight;
     juce::ComboBox channelBox, baseNoteBox;
 

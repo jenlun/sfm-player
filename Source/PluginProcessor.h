@@ -48,6 +48,16 @@ public:
     void stepKit (int delta);
     std::shared_ptr<const sfm::KitData> getKit() const  { return currentKit; }
 
+    //== Editing pads (message thread). Edits are kept in the saved state. ===========
+    bool replacePad (int pad, const juce::File& file);
+    void movePad (int from, int to, bool copy);   // swaps, or copies with copy = true
+    void clearPad (int pad);
+    void revertPad (int pad);
+    void revertKit();
+
+    /** Plays a file once through the preview voice, e.g. while browsing sounds. */
+    void previewFile (const juce::File&);
+
     //== Playing & MIDI settings ===================================================
     /** Trigger a pad from the UI (any thread). */
     void triggerPad (int pad, float velocity);
@@ -73,6 +83,10 @@ private:
     void handleAsyncUpdate() override;
     juce::ApplicationProperties& prefs();
     void resetPadParameters (const sfm::KitData&);
+    void commitPads (const std::array<std::shared_ptr<const sfm::PadSample>, sfm::numPads>&);
+    void copyPadParameters (int from, int to);
+    std::array<float, 5> getPadParameterValues (int pad) const;
+    void setPadParameterValues (int pad, const std::array<float, 5>&);
 
     //== Engine (audio thread, guarded by engineLock) ==============================
     struct Voice
@@ -89,11 +103,16 @@ private:
 
     void handleMidi (const juce::MidiMessage&);
     void noteOnPad (int pad, float velocity);
+    void startVoice (const sfm::PadSample*, int tag, float gain, float pan, float tune, float decay);
     void render (juce::AudioBuffer<float>&, int start, int num);
 
     static constexpr int maxVoices = 32;
     std::array<Voice, maxVoices> voices;
     const sfm::KitData* engineKit = nullptr;
+    static constexpr int previewSlot = sfm::numPads;   // voice tag for previews
+    const sfm::PadSample* enginePreview = nullptr;
+    std::shared_ptr<const sfm::PadSample> previewNow, previewBefore;
+    std::atomic<bool> previewTrigger { false };
     juce::SpinLock engineLock;
     double outputRate = 44100.0;
     uint64_t voiceCounter = 0;
