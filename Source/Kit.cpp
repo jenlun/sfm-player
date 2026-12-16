@@ -280,8 +280,103 @@ std::shared_ptr<PadSample> loadSample (const juce::File& file, juce::AudioFormat
     s->code = cls.code;
     s->family = cls.family;
     s->file = file;
+    s->trimEnd = end > 0 ? end : -1;
     s->peaks = computePeaks (s->audio, 400);
     return s;
+}
+
+//==============================================================================
+UserKit loadUserKit (const juce::File& file, juce::AudioFormatManager& formats, const juce::File& libraryRoot)
+{
+    UserKit result;
+    const auto json = juce::JSON::parse (file);
+    auto* root = json.getDynamicObject();
+    if (root == nullptr)
+        return result;
+
+    auto kit = std::make_unique<KitData>();
+    kit->name = file.getFileNameWithoutExtension();
+    kit->folder = file;
+
+    if (auto* pads = json["pads"].getArray())
+    {
+        for (int i = 0; i < juce::jmin (numPads, pads->size()); ++i)
+        {
+            const auto& p = pads->getReference (i);
+            if (! p.isObject())
+                continue;
+
+            auto& s = result.settings[(size_t) i];
+            s.level = (float) (double) p.getProperty ("level", 0.0);
+            s.pan   = (float) (double) p.getProperty ("pan", 0.0);
+            s.tune  = (float) (double) p.getProperty ("tune", 0.0);
+            s.decay = (float) (double) p.getProperty ("decay", 1.0);
+            s.choke = (int) p.getProperty ("choke", 0);
+
+            juce::File sample (p.getProperty ("file", {}).toString());
+            const auto relative = p.getProperty ("relative", {}).toString();
+            if (! sample.existsAsFile() && relative.isNotEmpty() && libraryRoot.isDirectory())
+                sample = libraryRoot.getChildFile (relative);
+            if (! sample.existsAsFile())
+            {
+                ++result.missingFiles;
+                continue;
+            }
+
+            if (auto loaded = loadSample (sample, formats, (juce::int64) p.getProperty ("end", -1)))
+            {
+                kit->originalFiles[(size_t) i] = sample;
+                kit->pads[(size_t) i] = std::move (loaded);
+            }
+        }
+    }
+
+    result.kit = std::move (kit);
+    return result;
+}
+
+bool saveUserKit (const juce::File& file, const KitData& kit, const std::array<PadSettings, numPads>& settings,
+                  const juce::File& libraryRoot)
+{
+    juce::Array<juce::var> pads;
+    for (int i = 0; i < numPads; ++i)
+    {
+        auto* s = kit.pads[(size_t) i].get();
+        if (s == nullptr)
+        {
+            pads.add ({});
+            continue;
+        }
+
+        auto* p = new juce::DynamicObject();
+        p->setProperty ("file", s->file.getFullPathName());
+        if (libraryRoot.isDirectory() && s->file.isAChildOf (libraryRoot))
+            p->setProperty ("relative", s->file.getRelativePathFrom (libraryRoot));
+        if (s->trimEnd > 0)
+            p->setProperty ("end", s->trimEnd);
+        const auto& st = settings[(size_t) i];
+        auto tidy = [] (float v) { return std::round ((double) v * 100.0) / 100.0; };   // no float noise in the file
+        p->setProperty ("level", tidy (st.level));
+        p->setProperty ("pan", tidy (st.pan));
+        p->setProperty ("tune", tidy (st.tune));
+        p->setProperty ("decay", tidy (st.decay));
+        p->setProperty ("choke", st.choke);
+        pads.add (juce::var (p));
+    }
+
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("format", "SFM Player kit");
+    root->setProperty ("version", 1);
+    if (kit.packName.isNotEmpty() && ! isUserKitFile (kit.folder))
+        root->setProperty ("basedOn", kit.packName + " / " + kit.name);
+    else if (kit.folder.existsAsFile())
+        if (auto previous = juce::JSON::parse (kit.folder); previous.hasProperty ("basedOn"))
+            root->setProperty ("basedOn", previous["basedOn"]);
+    root->setProperty ("pads", pads);
+
+    if (! file.getParentDirectory().createDirectory())
+        return false;
+    return file.replaceWithText (juce::JSON::toString (juce::var (root)));
 }
 
 } // namespace sfm

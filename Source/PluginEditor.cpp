@@ -558,6 +558,14 @@ void Browser::setMode (Mode m)
 
 void Browser::ensureSoundIndex()
 {
+    // My Kits mixes packs and has no hits of its own: keep showing the last pack's sounds
+    if (processor.getLibrary().isUserPack (shownPack))
+    {
+        if (sounds == nullptr)
+            refilterSounds();
+        return;
+    }
+
     auto* pack = shownPackPtr();
     const auto key = pack != nullptr ? pack->folder.getFullPathName() : juce::String();
     if (key == soundsPack && sounds != nullptr)
@@ -756,8 +764,15 @@ void Browser::KitModel::selectedRowsChanged (int row)
     }
 }
 
-void Browser::KitModel::listBoxItemClicked (int row, const juce::MouseEvent&)
+void Browser::KitModel::listBoxItemClicked (int row, const juce::MouseEvent& e)
 {
+    auto* p = owner.shownPackPtr();
+    if (e.mods.isPopupMenu())
+    {
+        if (p != nullptr && row >= 0 && row < (int) p->kits.size() && owner.onKitMenu)
+            owner.onKitMenu (p->kits[(size_t) row]);
+        return;
+    }
     selectedRowsChanged (row);
 }
 
@@ -809,7 +824,7 @@ void Browser::paint (juce::Graphics& g)
         g.drawFittedText (pack->name, text.removeFromTop (40), juce::Justification::topLeft, 2, 0.9f);
         g.setColour (colours::text.withAlpha (0.6f));
         g.setFont (font (12.0f));
-        g.drawText (juce::String ((int) pack->kits.size()) + " kits", text.removeFromTop (18), juce::Justification::topLeft);
+        g.drawText (juce::String ((int) pack->kits.size()) + (pack->kits.size() == 1 ? " kit" : " kits"), text.removeFromTop (18), juce::Justification::topLeft);
         g.setColour (bannerHover ? findColour (accentColourId) : colours::text.withAlpha (0.45f));
         g.setFont (font (11.5f, true));
         const int numPacks = (int) processor.getLibrary().getPacks().size();
@@ -872,7 +887,10 @@ void Browser::paint (juce::Graphics& g)
 
         g.setColour (colours::faint);
         g.setFont (font (11.0f));
-        if (sounds != nullptr && sounds->sounds.empty())
+        if (sounds == nullptr && processor.getLibrary().isUserPack (shownPack))
+            g.drawFittedText ("Open a pack to browse its sounds; they stay here while you edit your kits.",
+                              soundList.getBounds().reduced (16, 0).withHeight (50), juce::Justification::centred, 3);
+        else if (sounds != nullptr && sounds->sounds.empty())
             g.drawFittedText ("This pack has no Individual Hits folder.", soundList.getBounds().reduced (16, 0).withHeight (40),
                               juce::Justification::centred, 2);
         else
@@ -1195,7 +1213,7 @@ void PackBrowser::Wall::paint (juce::Graphics& g)
         g.drawText (pack.name, text.removeFromTop (16), juce::Justification::centredLeft, true);
         g.setColour (colours::text.withAlpha (0.45f));
         g.setFont (font (11.0f));
-        g.drawText (juce::String ((int) pack.kits.size()) + " kits", text.removeFromTop (16), juce::Justification::centredLeft);
+        g.drawText (juce::String ((int) pack.kits.size()) + (pack.kits.size() == 1 ? " kit" : " kits"), text.removeFromTop (16), juce::Justification::centredLeft);
     }
 }
 
@@ -1222,6 +1240,7 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
     : AudioProcessorEditor (p), processor (p), browser (p, artCache), packBrowser (p, artCache)
 {
     setLookAndFeel (&lookAndFeel);
+    artCache.userKitsFolder = sfm::Library::userKitsFolder();
 
     addAndMakeVisible (browser);
     browser.onChooseFolder = [this] { chooseLibraryFolder(); };
@@ -1266,6 +1285,12 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
     revertButton.setTooltip ("Undo all pad edits in this kit");
     revertButton.onClick = [this] { processor.revertKit(); };
     addChildComponent (revertButton);
+
+    saveButton.setTooltip ("Save this kit to My Kits (Cmd+S)");
+    saveButton.onClick = [this] { saveKit (false); };
+    addChildComponent (saveButton);
+
+    browser.onKitMenu = [this] (const sfm::KitRef& ref) { showUserKitMenu (ref); };
 
     libraryButton.onClick = [this] { showLibraryMenu(); };
     libraryButton.setTooltip ("Sample library folder");
@@ -1345,6 +1370,8 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
                     safe->dropFilesOnPads (2, { file });
                 safe->processor.movePad (0, 5, false);
             }
+            if (auto name = juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_SAVE", {}); name.isNotEmpty())
+                safe->processor.saveAsUserKit (name);
             safe->processor.triggerPad (0, 1.0f);
             safe->processor.triggerPad (6, 0.6f);
             juce::Timer::callAfterDelay (400, [safe, snap]
@@ -1412,6 +1439,7 @@ void SFMPlayerEditor::refreshKit()
                                      noteName (base + i), juce::String::charToString ((juce::juce_wchar) padKeys[i]),
                                      kit != nullptr && kit->isPadModified (i));
     revertButton.setVisible (kit != nullptr && kit->isModified());
+    saveButton.setVisible (kit != nullptr && kit->isModified());
 
     auto root = processor.getLibrary().getRoot();
     libraryButton.setButtonText (root == juce::File() ? "Choose library..." : root.getFileName());
@@ -1526,7 +1554,100 @@ void SFMPlayerEditor::showLibraryMenu()
     menu.addItem ("Rescan", root.isDirectory(), false, [this] { processor.rescanLibrary(); });
     if (auto k = processor.getKit())
         menu.addItem ("Show kit in Finder", [f = k->folder] { f.revealToUser(); });
+    menu.addSeparator();
+    if (processor.isUserKit())
+        menu.addItem ("Save kit", [this] { saveKit (false); });
+    menu.addItem ("Save kit as...", processor.getKit() != nullptr, false, [this] { saveKit (true); });
+    menu.addItem ("Show My Kits folder", [] {
+        auto dir = sfm::Library::userKitsFolder();
+        dir.createDirectory();
+        dir.revealToUser();
+    });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (libraryButton));
+}
+
+//==============================================================================
+void SFMPlayerEditor::askForName (const juce::String& title, const juce::String& message, const juce::String& initial,
+                                  const juce::String& okText, std::function<void (const juce::String&)> onOk)
+{
+    dialog = std::make_unique<juce::AlertWindow> (title, message, juce::MessageBoxIconType::NoIcon, this);
+    dialog->setLookAndFeel (&lookAndFeel);
+    dialog->addTextEditor ("name", initial);
+    dialog->addButton (okText, 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    if (auto* editor = dialog->getTextEditor ("name"))
+    {
+        editor->setSelectAllWhenFocused (true);
+        editor->setFont (ui::font (14.0f));
+    }
+
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([this, onOk] (int result)
+    {
+        const auto name = dialog != nullptr ? dialog->getTextEditorContents ("name").trim() : juce::String();
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SFMPlayerEditor> (this)]
+        {
+            if (safe != nullptr)
+                safe->dialog.reset();
+        });
+        if (result == 1 && name.isNotEmpty())
+            onOk (name);
+    }), false);
+}
+
+void SFMPlayerEditor::saveKit (bool askName)
+{
+    if (kit == nullptr)
+        return;
+
+    if (! askName && processor.isUserKit())
+    {
+        if (! processor.saveUserKit())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't save the kit",
+                                                    "Writing " + kit->folder.getFullPathName() + " failed.");
+        return;
+    }
+
+    const auto suggestion = processor.isUserKit() ? kit->name + " copy"
+                                                  : kit->name + (kit->packName.isNotEmpty() ? " (" + kit->packName.upToLastOccurrenceOf (" From Mars", false, true) + ")" : juce::String());
+    askForName ("Save kit", "Saves the samples on all 16 pads and their level, pan, tune, decay and choke settings to My Kits.",
+                suggestion, "Save", [this] (const juce::String& name)
+    {
+        if (processor.saveAsUserKit (name) == juce::File())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't save the kit",
+                                                    "Writing to " + sfm::Library::userKitsFolder().getFullPathName() + " failed.");
+    });
+}
+
+void SFMPlayerEditor::showUserKitMenu (const sfm::KitRef& ref)
+{
+    if (! sfm::isUserKitFile (ref.folder))
+        return;
+
+    juce::PopupMenu menu;
+    menu.addSectionHeader (ref.name);
+    menu.addItem ("Rename...", [this, ref]
+    {
+        askForName ("Rename kit", {}, ref.name, "Rename", [this, ref] (const juce::String& name)
+        {
+            if (name != ref.name && ! processor.renameUserKit (ref.folder, name))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't rename the kit",
+                                                        "A kit called \"" + name + "\" may already exist.");
+        });
+    });
+    menu.addItem ("Show in Finder", [f = ref.folder] { f.revealToUser(); });
+    menu.addSeparator();
+    menu.addItem ("Move to Trash", [this, ref]
+    {
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Move \"" + ref.name + "\" to the Trash?",
+                                            "Only the kit file is removed; the samples stay where they are.",
+                                            "Move to Trash", "Cancel", this,
+                                            juce::ModalCallbackFunction::create ([this, ref] (int result)
+                                            {
+                                                if (result == 1)
+                                                    processor.deleteUserKit (ref.folder);
+                                            }));
+    });
+    menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
 }
 
 //==============================================================================
@@ -1580,6 +1701,14 @@ bool SFMPlayerEditor::shouldDropFilesWhenDraggedExternally (const juce::DragAndD
 bool SFMPlayerEditor::keyPressed (const juce::KeyPress& key)
 {
     if (packBrowser.isVisible() || browser.isTyping())
+        return false;
+
+    if (key.getModifiers().isCommandDown() && (key.getKeyCode() == 'S' || key.getKeyCode() == 's'))
+    {
+        saveKit (key.getModifiers().isShiftDown());
+        return true;
+    }
+    if (key.getModifiers().isCommandDown())
         return false;
 
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
@@ -1704,7 +1833,14 @@ void SFMPlayerEditor::paint (juce::Graphics& g)
     g.setFont (font (10.5f, true));
     g.drawText ("CHOKE", chokeBox.getBounds().withY (level.getY()).withHeight (14), juce::Justification::centred);
 
-    if (kit != nullptr && kit->numSkipped > 0)
+    if (kit != nullptr && processor.getMissingSamples() > 0)
+    {
+        g.setColour (juce::Colour (0xffffb340));
+        g.setFont (font (11.0f));
+        g.drawText (juce::String (processor.getMissingSamples()) + " samples of this kit could not be found (moved or renamed?)",
+                    padArea.withY (padArea.getBottom() - 2).withHeight (14), juce::Justification::centredRight);
+    }
+    else if (kit != nullptr && kit->numSkipped > 0)
     {
         g.setColour (colours::faint);
         g.setFont (font (11.0f));
@@ -1751,8 +1887,9 @@ void SFMPlayerEditor::resized()
         // Revert sits right after the kit name (inside the title area, so the name never gets squeezed)
         const int coverW = (headerArt && headerArt->thumb.isValid()) ? kitTitleArea.getHeight() + 12 : 0;
         const int nameW = kit != nullptr ? (int) juce::GlyphArrangement::getStringWidth (ui::font (17.0f, true), kit->name) : 0;
-        const int x = juce::jmin (kitTitleArea.getX() + coverW + nameW + 14, kitTitleArea.getRight() - 64);
-        revertButton.setBounds (x, kitTitleArea.getBottom() - 25, 64, 24);
+        const int x = juce::jmin (kitTitleArea.getX() + coverW + nameW + 14, kitTitleArea.getRight() - 126);
+        saveButton.setBounds (x, kitTitleArea.getBottom() - 25, 56, 24);
+        revertButton.setBounds (x + 62, kitTitleArea.getBottom() - 25, 64, 24);
     }
 
     r = r.reduced (16, 0).withTrimmedBottom (16);

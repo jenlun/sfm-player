@@ -55,6 +55,17 @@ public:
     void revertPad (int pad);
     void revertKit();
 
+    //== User kits (message thread) ================================================
+    bool isUserKit() const      { return currentKit != nullptr && sfm::isUserKitFile (currentKit->folder); }
+    /** Saves the current kit (samples + pad settings) as a new user kit and switches to it. */
+    juce::File saveAsUserKit (const juce::String& name);
+    /** Overwrites the current user kit. */
+    bool saveUserKit();
+    bool renameUserKit (const juce::File& kitFile, const juce::String& newName);
+    bool deleteUserKit (const juce::File& kitFile);
+    /** Samples a user kit referred to but that couldn't be found when it was last loaded. */
+    int getMissingSamples() const noexcept  { return missingSamples; }
+
     /** Plays a file once through the preview voice, e.g. while browsing sounds. */
     void previewFile (const juce::File&);
 
@@ -85,6 +96,10 @@ private:
     void resetPadParameters (const sfm::KitData&);
     void commitPads (const std::array<std::shared_ptr<const sfm::PadSample>, sfm::numPads>&);
     void copyPadParameters (int from, int to);
+    std::array<sfm::PadSettings, sfm::numPads> getPadSettings() const;
+    void applyPadSettings (const std::array<sfm::PadSettings, sfm::numPads>&);
+    const sfm::KitRef* findKitRef (const juce::File& folder) const;
+    int missingSamples = 0;
     std::array<float, 5> getPadParameterValues (int pad) const;
     void setPadParameterValues (int pad, const std::array<float, 5>&);
 

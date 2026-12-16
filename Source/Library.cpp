@@ -1,4 +1,5 @@
 #include "Library.h"
+#include "Kit.h"
 
 namespace sfm
 {
@@ -47,6 +48,46 @@ void Library::scan (const juce::File& newRoot)
     {
         return a.name.compareNatural (b.name) < 0;
     });
+
+    addUserPack();
+}
+
+juce::File Library::userKitsFolder()
+{
+    // SFM_USER_KITS overrides the location (used by tests so they don't touch ~/Music)
+    if (auto dir = juce::SystemStats::getEnvironmentVariable ("SFM_USER_KITS", {}); juce::File::isAbsolutePath (dir))
+        return juce::File (dir);
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("SFM Player").getChildFile ("Kits");
+}
+
+bool Library::isUserPack (int pack) const
+{
+    return pack >= 0 && pack < (int) packs.size() && packs[(size_t) pack].folder == userKitsFolder();
+}
+
+void Library::addUserPack()
+{
+    Pack pack;
+    pack.name = userPackName;
+    pack.folder = userKitsFolder();
+    for (auto& f : sortedChildren (pack.folder, juce::File::findFiles, juce::String ("*") + userKitExtension))
+    {
+        KitRef kit;
+        kit.name = f.getFileNameWithoutExtension();
+        kit.packName = pack.name;
+        kit.folder = f;
+        pack.kits.push_back (std::move (kit));
+    }
+
+    if (! pack.kits.empty())
+        packs.insert (packs.begin(), std::move (pack));   // My Kits first
+}
+
+void Library::refreshUserKits()
+{
+    packs.erase (std::remove_if (packs.begin(), packs.end(), [] (const Pack& p) { return p.folder == userKitsFolder(); }),
+                 packs.end());
+    addUserPack();
 }
 
 //==============================================================================

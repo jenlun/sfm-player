@@ -96,7 +96,9 @@ juce::ApplicationProperties& SFMPlayerProcessor::prefs()
     if (appProperties == nullptr)
     {
         juce::PropertiesFile::Options o;
-        o.applicationName = "SFM Player";
+        // test runs (SFM_SNAPSHOT) use their own preferences so they never change the user's
+        const bool testRun = juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT", {}).isNotEmpty();
+        o.applicationName = testRun ? "SFM Player Test" : "SFM Player";
         o.folderName = "SFM Player";
         o.filenameSuffix = ".settings";
         o.osxLibrarySubFolder = "Application Support";
@@ -129,7 +131,20 @@ void SFMPlayerProcessor::rescanLibrary()
 
 bool SFMPlayerProcessor::loadKit (const sfm::KitRef& ref, bool resetParams)
 {
-    auto loaded = sfm::loadKit (ref.folder, ref.sfz, formats);
+    std::unique_ptr<sfm::KitData> loaded;
+    std::optional<std::array<sfm::PadSettings, sfm::numPads>> storedSettings;
+    missingSamples = 0;
+    if (sfm::isUserKitFile (ref.folder))
+    {
+        auto userKit = sfm::loadUserKit (ref.folder, formats, library.getRoot());
+        loaded = std::move (userKit.kit);
+        storedSettings = userKit.settings;
+        missingSamples = userKit.missingFiles;
+    }
+    else
+    {
+        loaded = sfm::loadKit (ref.folder, ref.sfz, formats);
+    }
     if (loaded == nullptr)
         return false;
 
@@ -146,7 +161,12 @@ bool SFMPlayerProcessor::loadKit (const sfm::KitRef& ref, bool resetParams)
     currentKit = kit;   // the previous kit is freed here, on this thread, after the engine let go of it
 
     if (resetParams)
-        resetPadParameters (*kit);
+    {
+        if (storedSettings)
+            applyPadSettings (*storedSettings);   // a user kit brings its own pad settings
+        else
+            resetPadParameters (*kit);
+    }
 
     params.state.setProperty (kKitFolder, ref.folder.getFullPathName(), nullptr);
     if (juce::MessageManager::existsAndIsCurrentThread())
@@ -308,7 +328,9 @@ void SFMPlayerProcessor::revertPad (int pad)
     if (currentKit == nullptr || pad < 0 || pad >= sfm::numPads)
         return;
     // the original kit gives us the sample exactly as mapped (incl. SFZ trim)
-    if (auto original = sfm::loadKit (currentKit->folder, currentKit->sfz, formats))
+    auto original = isUserKit() ? sfm::loadUserKit (currentKit->folder, formats, library.getRoot()).kit
+                                : sfm::loadKit (currentKit->folder, currentKit->sfz, formats);
+    if (original != nullptr)
     {
         auto pads = currentKit->pads;
         pads[(size_t) pad] = original->pads[(size_t) pad];
@@ -326,6 +348,109 @@ void SFMPlayerProcessor::revertKit()
     ref.folder = currentKit->folder;
     ref.sfz = currentKit->sfz;
     loadKit (ref, false);
+}
+
+std::array<sfm::PadSettings, sfm::numPads> SFMPlayerProcessor::getPadSettings() const
+{
+    std::array<sfm::PadSettings, sfm::numPads> settings;
+    for (int i = 0; i < sfm::numPads; ++i)
+    {
+        const auto v = getPadParameterValues (i);
+        settings[(size_t) i] = { v[0], v[1], v[2], v[3], juce::roundToInt (v[4]) };
+    }
+    return settings;
+}
+
+void SFMPlayerProcessor::applyPadSettings (const std::array<sfm::PadSettings, sfm::numPads>& settings)
+{
+    for (int i = 0; i < sfm::numPads; ++i)
+    {
+        const auto& s = settings[(size_t) i];
+        setPadParameterValues (i, { s.level, s.pan, s.tune, s.decay, (float) s.choke });
+    }
+}
+
+const sfm::KitRef* SFMPlayerProcessor::findKitRef (const juce::File& folder) const
+{
+    auto [p, k] = library.find (folder);
+    return library.get (p, k);
+}
+
+juce::File SFMPlayerProcessor::saveAsUserKit (const juce::String& name)
+{
+    if (currentKit == nullptr)
+        return {};
+
+    const auto legal = juce::File::createLegalFileName (name.trim());
+    if (legal.isEmpty())
+        return {};
+
+    auto dir = sfm::Library::userKitsFolder();
+    auto file = dir.getChildFile (legal + sfm::userKitExtension);
+    if (file.exists())
+        file = dir.getNonexistentChildFile (legal, sfm::userKitExtension, true);
+
+    if (! sfm::saveUserKit (file, *currentKit, getPadSettings(), library.getRoot()))
+        return {};
+
+    library.refreshUserKits();
+    if (auto* ref = findKitRef (file))
+        loadKit (*ref, false);   // switch to the new kit, keeping the current pad settings
+    return file;
+}
+
+bool SFMPlayerProcessor::saveUserKit()
+{
+    if (! isUserKit())
+        return false;
+    const auto file = currentKit->folder;
+    if (! sfm::saveUserKit (file, *currentKit, getPadSettings(), library.getRoot()))
+        return false;
+
+    library.refreshUserKits();
+    if (auto* ref = findKitRef (file))
+        loadKit (*ref, false);   // reload so the saved state counts as unedited
+    return true;
+}
+
+bool SFMPlayerProcessor::renameUserKit (const juce::File& kitFile, const juce::String& newName)
+{
+    const auto legal = juce::File::createLegalFileName (newName.trim());
+    const auto target = kitFile.getSiblingFile (legal + sfm::userKitExtension);
+    if (legal.isEmpty() || target.exists() || ! kitFile.moveFileTo (target))
+        return false;
+
+    const bool wasCurrent = currentKit != nullptr && currentKit->folder == kitFile;
+    library.refreshUserKits();
+    if (wasCurrent)
+    {
+        // keep any unsaved edits: re-point the current kit at the renamed file
+        auto kit = std::make_shared<sfm::KitData> (*currentKit);
+        kit->folder = target;
+        kit->name = target.getFileNameWithoutExtension();
+        {
+            const juce::SpinLock::ScopedLockType lock (engineLock);
+            engineKit = kit.get();
+        }
+        currentKit = kit;
+        params.state.setProperty (kKitFolder, target.getFullPathName(), nullptr);
+        prefs().getUserSettings()->setValue (kKitFolder.toString(), target.getFullPathName());
+    }
+    sendChangeMessage();
+    return true;
+}
+
+bool SFMPlayerProcessor::deleteUserKit (const juce::File& kitFile)
+{
+    if (! sfm::isUserKitFile (kitFile) || ! kitFile.moveToTrash())
+        return false;
+
+    library.refreshUserKits();
+    if (currentKit != nullptr && currentKit->folder == kitFile)
+        if (auto* kit = library.get (0, 0))
+            loadKit (*kit);
+    sendChangeMessage();
+    return true;
 }
 
 void SFMPlayerProcessor::previewFile (const juce::File& file)

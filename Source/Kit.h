@@ -37,6 +37,7 @@ struct PadSample
     Family family = Family::Other;
     juce::File file;
     int sfzKey = -1;
+    juce::int64 trimEnd = -1;         // SFZ end point used when loading (-1 = whole file)
     std::vector<float> peaks;         // abs peak per bin, for drawing the waveform
 };
 
@@ -63,6 +64,32 @@ struct KitData
 
 /** Loads one sample. `end` (inclusive sample index, from an SFZ) trims it if >= 0. */
 std::shared_ptr<PadSample> loadSample (const juce::File&, juce::AudioFormatManager&, juce::int64 end = -1);
+
+//==============================================================================
+/** User kits: a JSON file (.sfmkit) listing each pad's sample and settings. */
+constexpr const char* userKitExtension = ".sfmkit";
+
+struct PadSettings
+{
+    float level = 0.0f, pan = 0.0f, tune = 0.0f, decay = 1.0f;
+    int choke = 0;
+};
+
+struct UserKit
+{
+    std::unique_ptr<KitData> kit;
+    std::array<PadSettings, numPads> settings;
+    int missingFiles = 0;   // samples that couldn't be found
+};
+
+inline bool isUserKitFile (const juce::File& f)   { return f.hasFileExtension (userKitExtension); }
+
+/** Reads a user kit. Sample paths are tried as stored, then relative to `libraryRoot`. */
+UserKit loadUserKit (const juce::File& file, juce::AudioFormatManager&, const juce::File& libraryRoot);
+
+/** Writes a user kit. Returns false if the file couldn't be written. */
+bool saveUserKit (const juce::File& file, const KitData&, const std::array<PadSettings, numPads>&,
+                  const juce::File& libraryRoot);
 
 /** Reads all samples of a kit folder. Uses the SFZ (if it exists) for pad order and trim points,
     otherwise orders pads by instrument family. */

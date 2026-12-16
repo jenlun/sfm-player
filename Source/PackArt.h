@@ -33,6 +33,9 @@ public:
     /** Finds the cover image of a pack: an image in Docs/ with "art" in its name, else any image in Docs/ or the pack folder. */
     static juce::File findArtwork (const juce::File& packFolder);
 
+    /** Packs in this folder get a generated cover instead of artwork from disk. */
+    juce::File userKitsFolder;
+
 private:
     void run() override;
     static PackArt load (const juce::File& packFolder);

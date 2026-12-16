@@ -12,6 +12,22 @@ static juce::Image scaleTo (const juce::Image& src, int size)
     return out;
 }
 
+/** Shrink, then blur; drawn scaled up it gives a soft wash of the cover. */
+static juce::Image makeBackdrop (const juce::Image& thumb)
+{
+    auto small = scaleTo (scaleTo (scaleTo (thumb, 128), 64), 40);
+    juce::ImageConvolutionKernel kernel (9);
+    kernel.createGaussianBlur (3.0f);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        juce::Image blurred (juce::Image::ARGB, small.getWidth(), small.getHeight(), true, juce::SoftwareImageType());
+        kernel.applyToImage (blurred, small, small.getBounds());
+        small = blurred;
+    }
+    return small;
+}
+
+
 ArtCache::ArtCache() : juce::Thread ("SFM Player artwork")
 {
     startThread (juce::Thread::Priority::low);
@@ -24,10 +40,50 @@ ArtCache::~ArtCache()
     stopThread (4000);
 }
 
+static PackArt makeUserKitsArt()
+{
+    // a cover for "My Kits": a 4x4 pad grid in the instrument colours
+    PackArt art;
+    const int size = ArtCache::thumbSize;
+    art.thumb = juce::Image (juce::Image::ARGB, size, size, true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (art.thumb);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a2d34), 0, 0, juce::Colour (0xff15161a), 0, (float) size, false));
+        g.fillAll();
+
+        const juce::Colour padColours[] = { juce::Colour (0xffff6a48), juce::Colour (0xffffb340), juce::Colour (0xfff5d44a),
+                                            juce::Colour (0xff5fd38d), juce::Colour (0xff45c8e6), juce::Colour (0xff6b95ff),
+                                            juce::Colour (0xffb784ff), juce::Colour (0xffff63a8) };
+        const float margin = size * 0.12f, gap = size * 0.035f;
+        const float grid = size - 2.0f * margin;
+        const float cell = (grid - 3.0f * gap) / 4.0f;
+        const float top = size * 0.36f;
+        const float cellH = (size - margin - top - 3.0f * gap) / 4.0f;
+        for (int i = 0; i < 16; ++i)
+        {
+            const int col = i % 4, row = i / 4;
+            const auto c = padColours[(size_t) ((col + row * 3) % 8)];
+            g.setColour (c.withAlpha ((i * 7) % 5 == 0 ? 0.95f : 0.35f));
+            g.fillRoundedRectangle (margin + col * (cell + gap), top + row * (cellH + gap), cell, cellH, size * 0.02f);
+        }
+
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::Font (juce::FontOptions (size * 0.13f, juce::Font::bold)));
+        g.drawText ("MY KITS", juce::Rectangle<float> (margin, margin * 0.8f, grid, size * 0.18f), juce::Justification::centredLeft);
+    }
+    art.blurred = makeBackdrop (art.thumb);
+    art.accent = juce::Colour (0xffff7a3d);
+    art.base = juce::Colour (0xff2a2d34);
+    return art;
+}
+
 std::optional<PackArt> ArtCache::get (const juce::File& packFolder)
 {
     const auto key = packFolder.getFullPathName();
     const juce::ScopedLock sl (lock);
+
+    if (packFolder == userKitsFolder && loaded.find (key) == loaded.end())
+        loaded[key] = makeUserKitsArt();
 
     if (auto it = loaded.find (key); it != loaded.end())
         return it->second;
@@ -128,17 +184,7 @@ PackArt ArtCache::load (const juce::File& packFolder)
         }
     }
 
-    // backdrop: shrink, then blur; drawn scaled up it gives a soft wash of the cover
-    auto small = scaleTo (scaleTo (scaleTo (art.thumb, 128), 64), 40);
-    juce::ImageConvolutionKernel kernel (9);
-    kernel.createGaussianBlur (3.0f);
-    for (int pass = 0; pass < 2; ++pass)
-    {
-        juce::Image blurred (juce::Image::ARGB, small.getWidth(), small.getHeight(), true, juce::SoftwareImageType());
-        kernel.applyToImage (blurred, small, small.getBounds());
-        small = blurred;
-    }
-    art.blurred = small;
+    art.blurred = makeBackdrop (art.thumb);
 
     pickColours (art);
     return art;

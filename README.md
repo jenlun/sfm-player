@@ -41,6 +41,15 @@ The **Sounds** tab in the sidebar lists the current pack's `Individual Hits`. Th
 
 Edited pads get a dot, and the header shows EDITED and a **Revert** button. Edits are saved with the app state or DAW session. Switching kits starts from the kit as mapped.
 
+## My Kits (user kits)
+Save any kit, edited or not, with **Save** (shown next to the kit name when it's edited), **⌘S**, or *Save kit as…* in the library menu (**⌘⇧S**). A user kit stores each pad's sample, SFZ trim and level/pan/tune/decay/choke settings in a small JSON file:
+
+```
+~/Music/SFM Player/Kits/<name>.sfmkit
+```
+
+User kits appear as the **My Kits** pack at the top of the library. ⌘S on a user kit overwrites it. Right-click a user kit in the kit list to rename it, show it in Finder, or move it to the Trash (the samples aren't touched). Sample paths are stored both as absolute paths and relative to the library folder, so kits still load if you move the library and point SFM Player at its new location. If samples can't be found, a warning appears under the pads.
+
 ## Playing
 | | |
 |---|---|
@@ -58,4 +67,4 @@ Edited pads get a dot, and the header shows EDITED and a **Revert** button. Edit
 - `Source/PackArt.*`: loads cover artwork in the background, caches thumbnails and picks colours from them
 - `Source/StandaloneMidi.*`: automatic MIDI input setup for the standalone app
 
-Dev aid: `SFM_SNAPSHOT=/tmp/ui.png "…/SFM Player.app/Contents/MacOS/SFM Player"` writes a screenshot of the UI.
+Dev aid (test runs use separate preferences and never save state; `SFM_USER_KITS=<dir>` redirects My Kits): `SFM_SNAPSHOT=/tmp/ui.png "…/SFM Player.app/Contents/MacOS/SFM Player"` writes a screenshot of the UI.

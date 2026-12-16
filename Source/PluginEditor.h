@@ -140,6 +140,7 @@ namespace ui
         std::function<void()> onChooseFolder, onBrowsePacks;
         std::function<void (const juce::File&)> onPreview, onAssign;
         std::function<int()> getTargetPad;
+        std::function<void (const sfm::KitRef&)> onKitMenu;
         void showSounds()       { setMode (Mode::sounds); }
 
         void paint (juce::Graphics&) override;
@@ -274,6 +275,10 @@ protected:
 
 private:
     void showPadMenu (int pad);
+    void saveKit (bool askForName);
+    void askForName (const juce::String& title, const juce::String& message, const juce::String& initial,
+                     const juce::String& okText, std::function<void (const juce::String&)> onOk);
+    void showUserKitMenu (const sfm::KitRef&);
     void dropFilesOnPads (int pad, const juce::StringArray& files);
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
@@ -298,7 +303,8 @@ private:
     int selectedPad = 0;
 
     // top bar
-    juce::TextButton libraryButton, prevKit { "<" }, nextKit { ">" }, audioButton { "Audio/MIDI" }, revertButton { "Revert" };
+    juce::TextButton libraryButton, prevKit { "<" }, nextKit { ">" }, audioButton { "Audio/MIDI" }, revertButton { "Revert" }, saveButton { "Save" };
+    std::unique_ptr<juce::AlertWindow> dialog;
     ui::MidiLight midiLight;
     juce::ComboBox channelBox, baseNoteBox;
 

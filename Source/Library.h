@@ -56,6 +56,14 @@ class Library
 public:
     void scan (const juce::File& root);
 
+    /** Re-reads only the user kits folder (after saving, renaming or deleting a user kit). */
+    void refreshUserKits();
+
+    /** Where user kits are stored: ~/Music/SFM Player/Kits. Shown as the "My Kits" pack. */
+    static juce::File userKitsFolder();
+    static constexpr const char* userPackName = "My Kits";
+    bool isUserPack (int pack) const;
+
     const juce::File& getRoot() const noexcept            { return root; }
     const std::vector<Pack>& getPacks() const noexcept    { return packs; }
     bool isEmpty() const noexcept                         { return packs.empty(); }
@@ -71,6 +79,7 @@ public:
 private:
     void findPacks (const juce::File& dir, int depth);
     void addPack (const juce::File& packDir);
+    void addUserPack();
 
     juce::File root;
     std::vector<Pack> packs;
