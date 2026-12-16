@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
-project(SFMPlayer VERSION 0.1.0 LANGUAGES C CXX)
+
+# CI passes the release version from the git tag (e.g. v0.2.0 -> 0.2.0)
+set(SFM_VERSION "0.1.0" CACHE STRING "SFM Player version (major.minor.patch)")
+project(SFMPlayer VERSION ${SFM_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
@@ -15,6 +18,8 @@ FetchContent_MakeAvailable(JUCE)
 # One target, several formats: Standalone today, AU (and VST3 if wanted) from the same code.
 juce_add_plugin(SFMPlayer
     PRODUCT_NAME "SFM Player"
+    VERSION ${SFM_VERSION}
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon.png"
     COMPANY_NAME "SFM Player"
     BUNDLE_ID "com.sfmplayer.drums"
     PLUGIN_MANUFACTURER_CODE Sfmp

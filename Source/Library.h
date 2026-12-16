@@ -41,7 +41,7 @@ struct SoundIndex
     juce::StringArray categories;   // in folder order
 };
 
-/** Lists a pack's individual hits (WAV/<..Individual Hits..>/<category>/.../*.wav). Reads directories only. */
+/** Lists a pack's individual hits (WAV/<..Individual Hits..>/<category>/.../<file>.wav). Reads directories only. */
 SoundIndex scanSounds (const juce::File& packFolder);
 
 /** Strips a leading "NN. " and optionally returns the number. */

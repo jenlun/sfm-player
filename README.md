@@ -1,28 +1,51 @@
+<p align="center"><img src="Resources/icon.png" width="128" alt="SFM Player icon"></p>
+
 # SFM Player
 
-A simple drum instrument for Samples From Mars kits. Point it at the folder that holds your SFM packs, browse packs and kits, and play the 16 pads with the mouse, your computer keyboard or MIDI.
+A simple drum instrument for [Samples From Mars](https://samplesfrommars.com) kits. Point it at the folder that holds your packs, browse packs and kits by their cover art, play the 16 pads with the mouse, your computer keyboard or MIDI, and build your own kits from the individual hits.
 
-Built with JUCE. The same code builds a **standalone app** and an **AU plugin**.
+It runs as a **standalone app** and as an **Audio Unit** instrument. Both are built from the same code with [JUCE](https://juce.com).
 
-## Build
+> **No samples are included.** You need your own Samples From Mars packs (or other WAV kits laid out the same way). SFM Player is an unofficial project and is not affiliated with or endorsed by Samples From Mars.
+
+## Install
+Download the latest `SFM-Player-…-macOS.pkg` from [Releases](../../releases) and open it. It installs the app in `/Applications` and the Audio Unit in `/Library/Audio/Plug-Ins/Components`. Universal build for Apple Silicon and Intel, macOS 11 or later.
+
+The builds aren't notarized by Apple. If macOS blocks the installer or the app, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+On first launch, click the library button at the top and choose the folder that holds your packs.
+
+## Build from source
 ```
 brew install cmake ninja
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 open "build/SFMPlayer_artefacts/Release/Standalone/SFM Player.app"
 ```
-The first configure downloads JUCE 8.0.14 into `build/_deps`.
+The first configure downloads JUCE 8.0.14 into `build/_deps`. The default build is universal (arm64 + x86_64); add `-DCMAKE_OSX_ARCHITECTURES=arm64` for a faster native-only build.
 The AU is at `build/SFMPlayer_artefacts/Release/AU/SFM Player.component`. To use it in a DAW, copy it to `~/Library/Audio/Plug-Ins/Components/`.
 
+`scripts/package.sh <version>` builds the installer and a zip into `dist/` from a Release build.
+
+## Making a release
+Push a version tag and the [release workflow](.github/workflows/release.yml) does the rest. It builds a universal binary, validates the Audio Unit with `auval`, builds the installer and publishes a GitHub release:
+```
+git tag v0.2.0 && git push origin v0.2.0
+```
+Builds are ad-hoc signed by default. To sign and notarize, add these repository secrets: `MACOS_CERTIFICATE_P12` (base64), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `MACOS_PKG_SIGN_IDENTITY`, `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID` and `NOTARY_PASSWORD`.
+
 ## How kits are found
-Any folder below the library root (up to 4 levels deep) that contains a `WAV/` folder counts as a pack. Every folder inside `WAV/<…>Kits/` that contains audio files is a kit:
+Below the library folder, a pack is any folder with a `WAV/` folder (or, without one, a `…Kits` folder within two levels). Inside a pack, SFM Player looks a few levels down for folders whose names end in `Kits`. Below those, every folder that holds audio files is a kit. This covers the layouts the packs use:
 
 ```
-808 From Mars/
-  WAV/02. Kits/01. Clean Kit 01/*.wav   -> kit "Clean Kit 01"
-  SFZ/.../Clean Kit 01 - 808.sfz         -> pad order + trim points (optional)
+808 From Mars/WAV/02. Kits/01. Clean Kit 01/*.wav
+505 From Mars/WAV/02. Kits/505/01. Clean Kit/*.wav           (grouped kits)
+SP1200 From Mars/WAV/Drums/Kits/<kit>/*.wav                  (drums inside WAV)
+Essential WAV From Mars/Drums/02. Kits/<pack>/<kit>/*.wav    (no WAV folder)
 ```
-If an SFZ file matches the kit, its key order sets the pads and its `end=` trims the samples. Without one, pads are ordered by instrument: kick, snare, clap, rim, toms (low to high), hats (closed to open), cymbals, percussion, FX.
+If an SFZ file in the pack's `SFZ/` folder matches the kit name, its key order sets the pads and its `end=` trims the samples. Without one, pads are ordered by instrument: kick, snare, clap, rim, toms (low to high), hats (closed to open), cymbals, percussion, FX. Individual sounds come from folders with "Individual" in the name or ending in "Hits".
+
+Each pack's cover art is read from `Docs/`, preferring an image with "art" in its name.
 
 ## Pack artwork
 Each pack's cover (an image in `Docs/` with "art" in its name, such as `808 From Mars - Art.jpg`) is used throughout:
@@ -68,3 +91,10 @@ User kits appear as the **My Kits** pack at the top of the library. ⌘S on a us
 - `Source/StandaloneMidi.*`: automatic MIDI input setup for the standalone app
 
 Dev aid (test runs use separate preferences and never save state; `SFM_USER_KITS=<dir>` redirects My Kits): `SFM_SNAPSHOT=/tmp/ui.png "…/SFM Player.app/Contents/MacOS/SFM Player"` writes a screenshot of the UI.
+
+## Licence and credits
+SFM Player is free software, licensed under the [GNU Affero General Public License v3](LICENSE).
+
+It is built with [JUCE](https://juce.com) (© Raw Material Software Limited), used under the AGPLv3. JUCE bundles code from FLAC, Ogg Vorbis, libjpeg, libpng, zlib, HarfBuzz, SheenBidi and Apple's AudioUnitSDK; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The app icon and the "My Kits" cover are drawn in code (`tools/make_icon.swift`, `Source/PackArt.cpp`). The repository contains no artwork or samples from Samples From Mars. "Samples From Mars" is used only to say which libraries the app works with.
