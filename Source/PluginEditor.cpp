@@ -73,6 +73,19 @@ LookAndFeel::LookAndFeel()
     setColour (juce::TooltipWindow::textColourId, text);
     setColour (juce::TooltipWindow::outlineColourId, outline);
     setColour (juce::Label::textColourId, text);
+    setAccent (accent);
+}
+
+void LookAndFeel::setAccent (juce::Colour c)
+{
+    setColour (accentColourId, c);
+    setColour (juce::TextEditor::focusedOutlineColourId, c.withAlpha (0.7f));
+    setColour (juce::TextEditor::highlightColourId, c.withAlpha (0.35f));
+    setColour (juce::CaretComponent::caretColourId, c);
+    setColour (juce::TextButton::buttonOnColourId, c);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, c);
+    setColour (juce::Slider::rotarySliderFillColourId, c);
+    setColour (juce::Slider::textBoxHighlightColourId, c.withAlpha (0.35f));
 }
 
 void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -115,7 +128,7 @@ void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int 
 void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& base, bool over, bool down)
 {
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-    auto c = b.getToggleState() ? colours::accent : base;
+    auto c = b.getToggleState() ? findColour (accentColourId) : base;
     if (down)      c = c.brighter (0.15f);
     else if (over) c = c.brighter (0.07f);
     g.setColour (c);
@@ -345,7 +358,7 @@ void MidiLight::paint (juce::Graphics& g)
     g.fillEllipse (dot);
     if (level > 0.0f)
     {
-        g.setColour (colours::accent.withAlpha (level));
+        g.setColour (findColour (accentColourId).withAlpha (level));
         g.fillEllipse (dot.expanded (1.0f));
     }
     g.setColour (colours::dim);
@@ -354,22 +367,51 @@ void MidiLight::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-Browser::Browser (SFMPlayerProcessor& p) : processor (p)
+void drawImageFill (juce::Graphics& g, const juce::Image& image, juce::Rectangle<float> area, float opacity)
 {
-    filter.setTextToShowWhenEmpty ("Filter packs", colours::faint);
-    filter.setFont (font (13.0f));
-    filter.setIndents (8, 6);
-    filter.onTextChange = [this] { refresh(); };
-    filter.onEscapeKey = [this] { filter.clear(); refresh(); kitList.grabKeyboardFocus(); };
-    filter.onReturnKey = [this] { kitList.grabKeyboardFocus(); };
-    addAndMakeVisible (filter);
+    if (! image.isValid())
+        return;
+    const juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (area.toNearestInt());
+    g.setOpacity (opacity);
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    const float scale = juce::jmax (area.getWidth() / (float) image.getWidth(), area.getHeight() / (float) image.getHeight());
+    const auto size = juce::Point<float> ((float) image.getWidth(), (float) image.getHeight()) * scale;
+    g.drawImage (image, juce::Rectangle<float> (size.x, size.y).withCentre (area.getCentre()));
+}
 
-    for (auto* list : { &packList, &kitList })
+static void drawCover (juce::Graphics& g, const std::optional<PackArt>& cover, const juce::String& name,
+                       juce::Rectangle<float> r, float corner)
+{
+    juce::Path clip;
+    clip.addRoundedRectangle (r, corner);
+    const juce::Graphics::ScopedSaveState state (g);
+    g.reduceClipRegion (clip);
+
+    if (cover && cover->thumb.isValid())
     {
-        list->setRowHeight (28);
-        list->setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
-        addAndMakeVisible (list);
+        g.setOpacity (1.0f);   // images are drawn with the current colour's alpha
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (cover->thumb, r);
     }
+    else
+    {
+        // no artwork (yet): a tile in a colour derived from the pack name
+        const auto hue = (float) (juce::uint32) name.hashCode() / (float) 0xffffffffu;
+        g.setColour (juce::Colour::fromHSV (hue, 0.35f, 0.32f, 1.0f));
+        g.fillRect (r);
+        g.setColour (colours::text.withAlpha (cover ? 0.9f : 0.4f));
+        g.setFont (font (juce::jlimit (10.0f, 15.0f, r.getWidth() / 9.0f), true));
+        g.drawFittedText (name, r.reduced (r.getWidth() * 0.08f).toNearestInt(), juce::Justification::bottomLeft, 4, 0.8f);
+    }
+}
+
+//==============================================================================
+Browser::Browser (SFMPlayerProcessor& p, ArtCache& a) : processor (p), art (a)
+{
+    kitList.setRowHeight (30);
+    kitList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    addAndMakeVisible (kitList);
 
     chooseButton.onClick = [this] { if (onChooseFolder) onChooseFolder(); };
     addChildComponent (chooseButton);
@@ -385,91 +427,23 @@ void Browser::refresh()
 {
     const juce::ScopedValueSetter<bool> guard (syncing, true);
     auto& lib = processor.getLibrary();
-    auto& packs = lib.getPacks();
-
-    visiblePacks.clear();
-    const auto f = filter.getText().trim();
-    for (int i = 0; i < (int) packs.size(); ++i)
-        if (f.isEmpty() || packs[(size_t) i].name.containsIgnoreCase (f))
-            visiblePacks.push_back (i);
 
     auto kit = processor.getKit();
     const auto [kp, kk] = kit != nullptr ? lib.find (kit->folder) : std::pair<int, int> { -1, -1 };
-
-    // keep showing the same pack, otherwise the pack of the loaded kit, otherwise the first visible one
-    int pack = shownPack;
-    if (std::find (visiblePacks.begin(), visiblePacks.end(), pack) == visiblePacks.end() || pack >= (int) packs.size())
-        pack = std::find (visiblePacks.begin(), visiblePacks.end(), kp) != visiblePacks.end() ? kp
-             : (visiblePacks.empty() ? -1 : visiblePacks.front());
-    if (kp >= 0 && std::find (visiblePacks.begin(), visiblePacks.end(), kp) != visiblePacks.end() && kp != shownPack)
-        pack = kp;
-
-    packList.updateContent();
-    shownPack = pack;
-    const auto it = std::find (visiblePacks.begin(), visiblePacks.end(), pack);
-    if (it != visiblePacks.end())
-    {
-        packList.selectRow ((int) (it - visiblePacks.begin()), true, true);
-    }
-    else
-        packList.deselectAllRows();
+    shownPack = kp >= 0 ? kp : (lib.isEmpty() ? -1 : 0);
 
     kitList.updateContent();
     if (kp == shownPack && kk >= 0)
+    {
         kitList.selectRow (kk, false, true);
+        kitList.scrollToEnsureRowIsOnscreen (kk);
+    }
     else
         kitList.deselectAllRows();
 
     chooseButton.setVisible (lib.isEmpty());
-    packList.repaint();
     kitList.repaint();
     repaint();
-}
-
-void Browser::showPack (int packIndex)
-{
-    if (packIndex == shownPack)
-        return;
-    shownPack = packIndex;
-
-    const juce::ScopedValueSetter<bool> guard (syncing, true);
-    kitList.updateContent();
-    kitList.deselectAllRows();
-    if (auto kit = processor.getKit())
-    {
-        auto [p, k] = processor.getLibrary().find (kit->folder);
-        if (p == shownPack)
-            kitList.selectRow (k, false, true);
-    }
-    kitList.scrollToEnsureRowIsOnscreen (juce::jmax (0, kitList.getSelectedRow()));
-    kitList.repaint();
-}
-
-int Browser::PackModel::getNumRows()     { return (int) owner.visiblePacks.size(); }
-
-void Browser::PackModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
-{
-    if (row < 0 || row >= getNumRows())
-        return;
-    auto& pack = owner.processor.getLibrary().getPacks()[(size_t) owner.visiblePacks[(size_t) row]];
-    auto r = juce::Rectangle<int> (w, h).reduced (4, 1);
-    if (selected)
-    {
-        g.setColour (colours::raised);
-        g.fillRoundedRectangle (r.toFloat(), 5.0f);
-    }
-    g.setColour (selected ? colours::text : colours::dim);
-    g.setFont (font (13.0f, selected));
-    g.drawText (pack.name, r.reduced (10, 0), juce::Justification::centredLeft, true);
-    g.setColour (colours::faint);
-    g.setFont (font (11.0f));
-    g.drawText (juce::String ((int) pack.kits.size()), r.reduced (10, 0), juce::Justification::centredRight);
-}
-
-void Browser::PackModel::selectedRowsChanged (int row)
-{
-    if (row >= 0 && row < getNumRows())
-        owner.showPack (owner.visiblePacks[(size_t) row]);
 }
 
 int Browser::KitModel::getNumRows()
@@ -485,18 +459,19 @@ void Browser::KitModel::paintListBoxItem (int row, juce::Graphics& g, int w, int
         return;
     auto& kit = p->kits[(size_t) row];
     auto r = juce::Rectangle<int> (w, h).reduced (4, 1);
+    const auto accent = owner.findColour (accentColourId);
     if (selected)
     {
-        g.setColour (colours::accent.withAlpha (0.16f));
+        g.setColour (accent.withAlpha (0.18f));
         g.fillRoundedRectangle (r.toFloat(), 5.0f);
-        g.setColour (colours::accent);
+        g.setColour (accent);
         g.fillRoundedRectangle (r.toFloat().removeFromLeft (3.0f).reduced (0.0f, 6.0f), 1.5f);
     }
     auto t = r.reduced (10, 0);
-    g.setColour (selected ? colours::accent : colours::faint);
+    g.setColour (selected ? accent : colours::faint);
     g.setFont (font (11.0f));
     g.drawText (juce::String (kit.number > 0 ? kit.number : row + 1).paddedLeft ('0', 2), t.removeFromLeft (24), juce::Justification::centredLeft);
-    g.setColour (selected ? colours::text : colours::text.withAlpha (0.8f));
+    g.setColour (selected ? colours::text : colours::text.withAlpha (0.82f));
     g.setFont (font (13.0f, selected));
     g.drawText (kit.name, t, juce::Justification::centredLeft, true);
 }
@@ -520,16 +495,61 @@ void Browser::KitModel::listBoxItemClicked (int row, const juce::MouseEvent&)
 
 void Browser::paint (juce::Graphics& g)
 {
-    g.setColour (colours::panel);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 10.0f);
+    const auto bounds = getLocalBounds().toFloat();
+    juce::Path shape;
+    shape.addRoundedRectangle (bounds, 10.0f);
+
+    auto* pack = shownPackPtr();
+    const auto cover = pack != nullptr ? art.get (pack->folder) : std::nullopt;
+
+    {
+        const juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (shape);
+        g.setColour (colours::panel);
+        g.fillRect (bounds);
+
+        if (cover && cover->blurred.isValid())
+        {
+            // the cover as a soft backdrop, fading into the panel towards the bottom
+            drawImageFill (g, cover->blurred, bounds.withHeight (bounds.getHeight() * 0.75f).expanded (40.0f), 0.85f);
+            juce::ColourGradient fade (colours::panel.withAlpha (0.45f), 0.0f, 0.0f,
+                                       colours::panel, 0.0f, bounds.getHeight() * 0.72f, false);
+            fade.addColour (0.3, colours::panel.withAlpha (0.78f));
+            g.setGradientFill (fade);
+            g.fillRect (bounds);
+        }
+    }
+
+    if (pack != nullptr)
+    {
+        if (bannerHover)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.fillRoundedRectangle (banner.toFloat().expanded (4.0f), 8.0f);
+        }
+
+        auto b = banner;
+        auto coverArea = b.removeFromLeft (b.getHeight()).toFloat();
+        drawCover (g, cover, pack->name, coverArea, 6.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.1f));
+        g.drawRoundedRectangle (coverArea, 6.0f, 1.0f);
+
+        b.removeFromLeft (14);
+        auto text = b.reduced (0, 2);
+        g.setColour (colours::text);
+        g.setFont (font (15.0f, true));
+        g.drawFittedText (pack->name, text.removeFromTop (40), juce::Justification::topLeft, 2, 0.9f);
+        g.setColour (colours::text.withAlpha (0.6f));
+        g.setFont (font (12.0f));
+        g.drawText (juce::String ((int) pack->kits.size()) + " kits", text.removeFromTop (18), juce::Justification::topLeft);
+        g.setColour (bannerHover ? findColour (accentColourId) : colours::text.withAlpha (0.45f));
+        g.setFont (font (11.5f, true));
+        g.drawText (juce::String ((int) processor.getLibrary().getPacks().size()) + " packs  >", text, juce::Justification::bottomLeft);
+    }
 
     g.setFont (font (10.5f, true));
     g.setColour (colours::dim);
-    g.drawText ("PACKS", packHeader, juce::Justification::centredLeft);
     g.drawText ("KITS", kitHeader, juce::Justification::centredLeft);
-
-    g.setColour (colours::outline);
-    g.drawHorizontalLine (kitHeader.getY() - 6, (float) packHeader.getX(), (float) packHeader.getRight());
 
     if (processor.getLibrary().isEmpty())
     {
@@ -543,29 +563,327 @@ void Browser::paint (juce::Graphics& g)
     }
 }
 
+void Browser::mouseDown (const juce::MouseEvent& e)
+{
+    if (banner.expanded (4).contains (e.getPosition()) && shownPackPtr() != nullptr && onBrowsePacks)
+        onBrowsePacks();
+}
+
+void Browser::mouseMove (const juce::MouseEvent& e)
+{
+    const bool over = banner.expanded (4).contains (e.getPosition()) && shownPackPtr() != nullptr;
+    if (over != bannerHover)
+    {
+        bannerHover = over;
+        setMouseCursor (over ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint (banner.expanded (6));
+    }
+}
+
+void Browser::mouseExit (const juce::MouseEvent& e)
+{
+    mouseMove (e.withNewPosition (juce::Point<int> (-100, -100)));
+}
+
 void Browser::resized()
 {
-    auto r = getLocalBounds().reduced (10, 12);
-    filter.setBounds (r.removeFromTop (30));
-    r.removeFromTop (10);
-    packHeader = r.removeFromTop (18).withTrimmedLeft (6);
-    const int packHeight = juce::jlimit (90, r.getHeight() / 2, (int) processor.getLibrary().getPacks().size() * 28 + 8);
-    packList.setBounds (r.removeFromTop (packHeight));
-    r.removeFromTop (12);
+    auto r = getLocalBounds().reduced (14, 14);
+    banner = r.removeFromTop (96);
+    r.removeFromTop (18);
     kitHeader = r.removeFromTop (18).withTrimmedLeft (6);
-    kitList.setBounds (r);
+    r.removeFromTop (4);
+    kitList.setBounds (r.withTrimmedLeft (-4).withTrimmedRight (-4));
     chooseButton.setBounds (kitList.getBounds().withSizeKeepingCentre (200, 32).translated (0, 24));
+}
+
+//==============================================================================
+PackBrowser::PackBrowser (SFMPlayerProcessor& p, ArtCache& a) : processor (p), art (a)
+{
+    filter.setTextToShowWhenEmpty ("Type to filter packs", colours::faint);
+    filter.setFont (font (14.0f));
+    filter.setIndents (10, 7);
+    filter.onTextChange = [this] { refilter(); };
+    filter.addKeyListener (this);
+    addAndMakeVisible (filter);
+
+    view.setViewedComponent (&wall, false);
+    view.setScrollBarsShown (true, false);
+    view.setScrollBarThickness (8);
+    addAndMakeVisible (view);
+
+    done.onClick = [this] { close(); };
+    addAndMakeVisible (done);
+
+    setWantsKeyboardFocus (false);
+    setAlwaysOnTop (false);
+}
+
+int PackBrowser::focusPack() const
+{
+    const int i = hover >= 0 ? hover : highlight;
+    return i >= 0 && i < (int) visible.size() ? visible[(size_t) i] : -1;
+}
+
+void PackBrowser::open()
+{
+    filter.clear();
+    refilter();
+
+    if (auto kit = processor.getKit())
+    {
+        const auto p = processor.getLibrary().find (kit->folder).first;
+        if (auto it = std::find (visible.begin(), visible.end(), p); it != visible.end())
+            highlight = (int) (it - visible.begin());
+    }
+
+    toFront (false);
+    setVisible (true);
+    resized();
+    ensureVisible (highlight);
+    filter.grabKeyboardFocus();
+}
+
+void PackBrowser::close()
+{
+    hover = -1;
+    setVisible (false);
+    if (onClose)
+        onClose();
+}
+
+void PackBrowser::refilter()
+{
+    auto& packs = processor.getLibrary().getPacks();
+    const int previous = highlight >= 0 && highlight < (int) visible.size() ? visible[(size_t) highlight] : -1;
+    const auto f = filter.getText().trim();
+
+    visible.clear();
+    for (int i = 0; i < (int) packs.size(); ++i)
+        if (f.isEmpty() || packs[(size_t) i].name.containsIgnoreCase (f))
+            visible.push_back (i);
+
+    auto it = std::find (visible.begin(), visible.end(), previous);
+    highlight = visible.empty() ? -1 : (it != visible.end() && f.isEmpty() ? (int) (it - visible.begin()) : 0);
+    hover = -1;
+    resized();
+    repaint();
+}
+
+void PackBrowser::moveHighlight (int delta)
+{
+    if (visible.empty())
+        return;
+    highlight = juce::jlimit (0, (int) visible.size() - 1, (highlight < 0 ? 0 : highlight) + delta);
+    hover = -1;
+    ensureVisible (highlight);
+    repaint();
+}
+
+void PackBrowser::ensureVisible (int i)
+{
+    if (i < 0)
+        return;
+    auto t = wall.tileBounds (i).expanded (0, Wall::gap);
+    const int y = view.getViewPositionY();
+    if (t.getY() < y)
+        view.setViewPosition (0, juce::jmax (0, t.getY()));
+    else if (t.getBottom() > y + view.getHeight())
+        view.setViewPosition (0, t.getBottom() - view.getHeight());
+}
+
+void PackBrowser::pick (int i)
+{
+    if (i < 0 || i >= (int) visible.size())
+        return;
+    const int pack = visible[(size_t) i];
+    close();
+    if (onPick)
+        onPick (pack);
+}
+
+void PackBrowser::setHover (int i)
+{
+    if (i != hover)
+    {
+        hover = i;
+        repaint();
+    }
+}
+
+bool PackBrowser::keyPressed (const juce::KeyPress& key, juce::Component*)
+{
+    if (key == juce::KeyPress::escapeKey)
+    {
+        if (filter.getText().isNotEmpty()) filter.clear(), refilter();
+        else                               close();
+        return true;
+    }
+    if (key == juce::KeyPress::returnKey)          { pick (highlight); return true; }
+    if (key == juce::KeyPress::leftKey)            { moveHighlight (-1); return true; }
+    if (key == juce::KeyPress::rightKey)           { moveHighlight (1); return true; }
+    if (key == juce::KeyPress::upKey)              { moveHighlight (-wall.columns); return true; }
+    if (key == juce::KeyPress::downKey)            { moveHighlight (wall.columns); return true; }
+    return false;
+}
+
+void PackBrowser::paint (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    g.fillAll (colours::background);
+
+    // backdrop: the focused pack's cover, blurred and dimmed
+    if (const int p = focusPack(); p >= 0)
+        if (auto cover = art.get (processor.getLibrary().getPacks()[(size_t) p].folder); cover && cover->blurred.isValid())
+        {
+            drawImageFill (g, cover->blurred, bounds.expanded (60.0f), 0.55f);
+            g.setColour (colours::background.withAlpha (0.62f));
+            g.fillRect (bounds);
+        }
+
+    juce::ColourGradient vignette (juce::Colours::transparentBlack, bounds.getCentreX(), bounds.getCentreY(),
+                                   juce::Colours::black.withAlpha (0.45f), 0.0f, 0.0f, true);
+    g.setGradientFill (vignette);
+    g.fillRect (bounds);
+
+    auto t = titleArea;
+    g.setColour (colours::text);
+    g.setFont (font (22.0f, true));
+    g.drawText ("Packs", t.removeFromLeft (90), juce::Justification::centredLeft);
+    g.setColour (colours::text.withAlpha (0.5f));
+    g.setFont (font (13.0f));
+    const auto total = processor.getLibrary().getPacks().size();
+    g.drawText (visible.size() == total ? juce::String ((int) total)
+                                        : juce::String ((int) visible.size()) + " of " + juce::String ((int) total),
+                t, juce::Justification::centredLeft);
+
+    if (visible.empty())
+    {
+        g.setColour (colours::dim);
+        g.setFont (font (14.0f));
+        g.drawText ("No packs match \"" + filter.getText() + "\"", view.getBounds(), juce::Justification::centred);
+    }
+}
+
+void PackBrowser::resized()
+{
+    auto r = getLocalBounds().reduced (28, 20);
+    auto header = r.removeFromTop (36);
+    done.setBounds (header.removeFromRight (80));
+    header.removeFromRight (12);
+    filter.setBounds (header.removeFromRight (juce::jmin (320, header.getWidth() / 2)));
+    titleArea = header;
+    r.removeFromTop (20);
+    view.setBounds (r);
+    wall.layout (r.getWidth() - view.getScrollBarThickness() - 4);
+}
+
+void PackBrowser::Wall::layout (int width)
+{
+    columns = juce::jmax (1, (width + gap) / (targetTile + gap));
+    tile = (width - (columns - 1) * gap) / columns;
+    const int n = (int) owner.visible.size();
+    const int rows = (n + columns - 1) / columns;
+    setSize (width, juce::jmax (1, rows * (tile + caption + gap)));
+}
+
+juce::Rectangle<int> PackBrowser::Wall::tileBounds (int i) const
+{
+    return { (i % columns) * (tile + gap), (i / columns) * (tile + caption + gap) + 4, tile, tile };
+}
+
+int PackBrowser::Wall::indexAt (juce::Point<int> p) const
+{
+    for (int i = 0; i < (int) owner.visible.size(); ++i)
+        if (tileBounds (i).withHeight (tile + caption).contains (p))
+            return i;
+    return -1;
+}
+
+void PackBrowser::Wall::paint (juce::Graphics& g)
+{
+    auto& packs = owner.processor.getLibrary().getPacks();
+    const auto accent = findColour (accentColourId);
+    const auto clip = g.getClipBounds();
+
+    for (int i = 0; i < (int) owner.visible.size(); ++i)
+    {
+        const auto tileArea = tileBounds (i);
+        if (! clip.intersects (tileArea.withHeight (tile + caption).expanded (6)))
+            continue;   // only touch (and load) covers that are on screen
+
+        auto& pack = packs[(size_t) owner.visible[(size_t) i]];
+        const bool lit = i == owner.highlight, hovered = i == owner.hover;
+        auto r = tileArea.toFloat();
+        if (hovered)
+            r = r.expanded (3.0f);
+
+        // drop shadow
+        g.setColour (juce::Colours::black.withAlpha (hovered ? 0.5f : 0.3f));
+        g.fillRoundedRectangle (r.translated (0.0f, hovered ? 6.0f : 3.0f), 8.0f);
+
+        drawCover (g, owner.art.get (pack.folder), pack.name, r, 8.0f);
+
+        if (lit)
+        {
+            g.setColour (accent);
+            g.drawRoundedRectangle (r.expanded (3.0f), 10.0f, 2.5f);
+        }
+        else
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.08f));
+            g.drawRoundedRectangle (r, 8.0f, 1.0f);
+        }
+
+        auto text = tileArea.withY (tileArea.getBottom() + 8).withHeight (caption - 8);
+        g.setColour (lit || hovered ? colours::text : colours::text.withAlpha (0.8f));
+        g.setFont (font (12.5f, lit));
+        g.drawText (pack.name, text.removeFromTop (16), juce::Justification::centredLeft, true);
+        g.setColour (colours::text.withAlpha (0.45f));
+        g.setFont (font (11.0f));
+        g.drawText (juce::String ((int) pack.kits.size()) + " kits", text.removeFromTop (16), juce::Justification::centredLeft);
+    }
+}
+
+void PackBrowser::Wall::mouseDown (const juce::MouseEvent& e)
+{
+    owner.pick (indexAt (e.getPosition()));
+}
+
+void PackBrowser::Wall::mouseMove (const juce::MouseEvent& e)
+{
+    const int i = indexAt (e.getPosition());
+    setMouseCursor (i >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    owner.setHover (i);
+}
+
+void PackBrowser::Wall::mouseExit (const juce::MouseEvent&)
+{
+    owner.setHover (-1);
 }
 } // namespace ui
 
 //==============================================================================
 SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
-    : AudioProcessorEditor (p), processor (p), browser (p)
+    : AudioProcessorEditor (p), processor (p), browser (p, artCache), packBrowser (p, artCache)
 {
     setLookAndFeel (&lookAndFeel);
 
     addAndMakeVisible (browser);
     browser.onChooseFolder = [this] { chooseLibraryFolder(); };
+    browser.onBrowsePacks = [this] { packBrowser.open(); };
+
+    addChildComponent (packBrowser);
+    packBrowser.onPick = [this] (int packIndex)
+    {
+        auto& packs = processor.getLibrary().getPacks();
+        if (packIndex < 0 || packIndex >= (int) packs.size())
+            return;
+        auto current = processor.getKit();
+        const bool alreadyThere = current != nullptr && processor.getLibrary().find (current->folder).first == packIndex;
+        if (! alreadyThere && ! packs[(size_t) packIndex].kits.empty())
+            processor.loadKit (packs[(size_t) packIndex].kits.front());
+    };
+    packBrowser.onClose = [this] { browser.focusKits(); };
 
     for (int i = 0; i < sfm::numPads; ++i)
     {
@@ -633,6 +951,7 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
     setSize (1080, 700);
 
     processor.addChangeListener (this);
+    artCache.addChangeListener (this);
     refreshKit();
     selectPad (0);
     startTimerHz (30);
@@ -642,9 +961,11 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
         juce::Timer::callAfterDelay (1500, [safe = juce::Component::SafePointer<SFMPlayerEditor> (this), snap]
         {
             if (safe == nullptr) return;
+            if (juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT_MODE", {}) == "packs")
+                safe->packBrowser.open();
             safe->processor.triggerPad (0, 1.0f);
             safe->processor.triggerPad (6, 0.6f);
-            juce::Timer::callAfterDelay (60, [safe, snap]
+            juce::Timer::callAfterDelay (400, [safe, snap]
             {
                 if (safe == nullptr) return;
                 auto img = safe->createComponentSnapshot (safe->getLocalBounds(), true, 2.0f);
@@ -658,12 +979,45 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
 SFMPlayerEditor::~SFMPlayerEditor()
 {
     processor.removeChangeListener (this);
+    artCache.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
-void SFMPlayerEditor::changeListenerCallback (juce::ChangeBroadcaster*)
+void SFMPlayerEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (source == &artCache)
+    {
+        updatePackArt();
+        browser.repaint();
+        if (packBrowser.isVisible())
+            packBrowser.repaint();
+        repaint();
+        return;
+    }
     refreshKit();
+}
+
+void SFMPlayerEditor::updatePackArt()
+{
+    headerArt.reset();
+    if (kit != nullptr)
+    {
+        const auto [p, k] = processor.getLibrary().find (kit->folder);
+        juce::ignoreUnused (k);
+        if (p >= 0)
+            headerArt = artCache.get (processor.getLibrary().getPacks()[(size_t) p].folder);
+    }
+    if (headerArt)
+        accentTarget = headerArt->accent;
+    else if (kit == nullptr)
+        accentTarget = ui::colours::accent;
+}
+
+void SFMPlayerEditor::applyAccent (juce::Colour c)
+{
+    accentNow = c;
+    lookAndFeel.setAccent (c);
+    repaint();
 }
 
 void SFMPlayerEditor::refreshKit()
@@ -681,6 +1035,7 @@ void SFMPlayerEditor::refreshKit()
     channelBox.setSelectedId (processor.getMidiChannel() + 1, juce::dontSendNotification);
 
     browser.refresh();
+    updatePackArt();
     selectPad (selectedPad);
     resized();
     repaint();
@@ -693,7 +1048,7 @@ void SFMPlayerEditor::selectPad (int pad)
         pads[(size_t) i]->setSelected (i == selectedPad);
 
     auto* s = kit != nullptr ? kit->pads[(size_t) selectedPad].get() : nullptr;
-    const auto colour = s != nullptr ? ui::familyColour (s->family) : ui::colours::accent;
+    const auto colour = s != nullptr ? ui::familyColour (s->family) : findColour (ui::accentColourId);
     for (auto* k : { &level, &pan, &tune, &decay })
         k->slider.setColour (juce::Slider::rotarySliderFillColourId, colour);
 
@@ -734,6 +1089,16 @@ void SFMPlayerEditor::timerCallback()
     else               midiLight.tick();
 
     waveform.setDecay ((float) decay.slider.getValue());
+
+    // fade the accent towards the selected pack's colour
+    if (accentNow != accentTarget)
+    {
+        auto next = accentNow.interpolatedWith (accentTarget, 0.22f);
+        const auto close = std::abs (next.getFloatRed() - accentTarget.getFloatRed())
+                         + std::abs (next.getFloatGreen() - accentTarget.getFloatGreen())
+                         + std::abs (next.getFloatBlue() - accentTarget.getFloatBlue()) < 0.02f;
+        applyAccent (close ? accentTarget : next);
+    }
 
     // standalone: keep every MIDI input open, including devices plugged in later
     if (--midiPollCountdown <= 0)
@@ -781,12 +1146,13 @@ void SFMPlayerEditor::showLibraryMenu()
 //==============================================================================
 bool SFMPlayerEditor::keyPressed (const juce::KeyPress& key)
 {
-    if (browser.isTyping())
+    if (packBrowser.isVisible())
         return false;
 
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
     if (c == '[') { processor.stepKit (-1); return true; }
     if (c == ']') { processor.stepKit (1);  return true; }
+    if (c == 'p') { packBrowser.open();     return true; }
     if (juce::String (padKeys).containsChar (c) && c != 0)
         return true;   // handled in keyStateChanged (no auto-repeat)
     return false;
@@ -794,7 +1160,7 @@ bool SFMPlayerEditor::keyPressed (const juce::KeyPress& key)
 
 bool SFMPlayerEditor::keyStateChanged (bool)
 {
-    if (browser.isTyping())
+    if (packBrowser.isVisible())
         return false;
 
     bool used = false;
@@ -818,18 +1184,44 @@ void SFMPlayerEditor::paint (juce::Graphics& g)
     using namespace ui;
     g.fillAll (colours::background);
 
+    // a soft wash of the pack's colours behind the kit title
+    if (headerArt && headerArt->thumb.isValid())
+    {
+        const auto x = (float) kitTitleArea.getX();
+        auto wash = headerArt->base.getBrightness() > 0.12f ? headerArt->base : headerArt->accent;
+        juce::ColourGradient gradient (wash.withAlpha (0.0f), x - 80.0f, 0.0f,
+                                       wash.withAlpha (0.0f), x + 560.0f, 0.0f, false);
+        gradient.addColour (0.15, wash.withAlpha (0.28f));
+        gradient.addColour (0.55, headerArt->accent.withAlpha (0.07f));
+        g.setGradientFill (gradient);
+        g.fillRect (topBar.withLeft (kitTitleArea.getX() - 80));
+    }
+
     // wordmark
     auto bar = topBar.reduced (18, 0);
-    g.setColour (colours::accent);
+    g.setColour (accentNow);
     g.fillEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ (float) bar.getX() + 5.0f, (float) bar.getCentreY() }));
     g.setColour (colours::text);
     g.setFont (font (15.0f, true));
     g.drawText ("SFM PLAYER", bar.withTrimmedLeft (18).removeFromLeft (120), juce::Justification::centredLeft);
 
-    // current kit
+    // current kit, with the pack cover
     if (kit != nullptr)
     {
         auto t = kitTitleArea;
+        if (headerArt && headerArt->thumb.isValid())
+        {
+            auto cover = t.removeFromLeft (t.getHeight()).toFloat();
+            headerCover = cover.toNearestInt();
+            t.removeFromLeft (12);
+            juce::Path clip;
+            clip.addRoundedRectangle (cover, 5.0f);
+            const juce::Graphics::ScopedSaveState state (g);
+            g.reduceClipRegion (clip);
+            g.setOpacity (1.0f);
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (headerArt->thumb, cover);
+        }
         g.setColour (colours::dim);
         g.setFont (font (11.0f, true));
         g.drawText (kit->packName.toUpperCase(), t.removeFromTop (t.getHeight() / 2).withTrimmedBottom (1), juce::Justification::bottomLeft, true);
@@ -880,6 +1272,12 @@ void SFMPlayerEditor::paint (juce::Graphics& g)
     }
 }
 
+void SFMPlayerEditor::mouseDown (const juce::MouseEvent& e)
+{
+    if (headerCover.contains (e.getPosition()))
+        packBrowser.open();
+}
+
 void SFMPlayerEditor::resized()
 {
     auto r = getLocalBounds();
@@ -910,6 +1308,7 @@ void SFMPlayerEditor::resized()
     kitTitleArea = bar.withY (topBar.getY() + 8).withHeight (topBar.getHeight() - 16);
 
     r = r.reduced (16, 0).withTrimmedBottom (16);
+    packBrowser.setBounds (getLocalBounds().withTrimmedTop (topBar.getBottom()));
     browser.setBounds (r.removeFromLeft (260));
     r.removeFromLeft (16);
 

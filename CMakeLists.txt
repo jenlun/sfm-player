@@ -33,6 +33,7 @@ target_sources(SFMPlayer PRIVATE
     Source/Kit.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/PackArt.cpp
     Source/StandaloneMidi.cpp)
 
 target_compile_definitions(SFMPlayer PUBLIC

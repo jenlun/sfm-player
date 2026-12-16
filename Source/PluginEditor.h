@@ -2,6 +2,7 @@
 
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "PluginProcessor.h"
+#include "PackArt.h"
 
 namespace ui
 {
@@ -17,6 +18,9 @@ namespace ui
         const juce::Colour accent     { 0xffff7a3d };
     }
 
+    /** Colour id for the UI accent, which follows the selected pack's artwork. */
+    constexpr int accentColourId = 0x7a00001;
+
     juce::Colour familyColour (sfm::Family);
     juce::Font font (float height, bool bold = false);
 
@@ -24,6 +28,7 @@ namespace ui
     {
     public:
         LookAndFeel();
+        void setAccent (juce::Colour);
         void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos,
                                float startAngle, float endAngle, juce::Slider&) override;
         void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
@@ -95,28 +100,26 @@ namespace ui
         float level = 0.0f;
     };
 
-    /** Pack list + kit list. Selecting a kit loads it right away, so arrow keys audition kits. */
+    /** Draws an image scaled to fill the area, cropping what overflows. */
+    void drawImageFill (juce::Graphics&, const juce::Image&, juce::Rectangle<float> area, float opacity = 1.0f);
+
+    /** Sidebar: the current pack as a banner, and its kits over a blurred copy of the cover.
+        Selecting a kit loads it right away, so arrow keys audition kits. */
     class Browser : public juce::Component
     {
     public:
-        explicit Browser (SFMPlayerProcessor&);
+        Browser (SFMPlayerProcessor&, ArtCache&);
         void refresh();
-        bool isTyping() const   { return filter.hasKeyboardFocus (true); }
         void focusKits()        { kitList.grabKeyboardFocus(); }
-        std::function<void()> onChooseFolder;
+        std::function<void()> onChooseFolder, onBrowsePacks;
 
         void paint (juce::Graphics&) override;
         void resized() override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
 
     private:
-        struct PackModel : juce::ListBoxModel
-        {
-            explicit PackModel (Browser& b) : owner (b) {}
-            int getNumRows() override;
-            void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
-            void selectedRowsChanged (int row) override;
-            Browser& owner;
-        };
         struct KitModel : juce::ListBoxModel
         {
             explicit KitModel (Browser& b) : owner (b) {}
@@ -127,19 +130,65 @@ namespace ui
             Browser& owner;
         };
 
-        void showPack (int packIndex);
         const sfm::Pack* shownPackPtr() const;
 
         SFMPlayerProcessor& processor;
-        PackModel packModel { *this };
+        ArtCache& art;
         KitModel kitModel { *this };
-        juce::TextEditor filter;
-        juce::ListBox packList { "Packs", &packModel }, kitList { "Kits", &kitModel };
+        juce::ListBox kitList { "Kits", &kitModel };
         juce::TextButton chooseButton { "Choose sample folder..." };
-        std::vector<int> visiblePacks;
         int shownPack = -1;
-        bool syncing = false;
-        juce::Rectangle<int> packHeader, kitHeader;
+        bool syncing = false, bannerHover = false;
+        juce::Rectangle<int> banner, kitHeader;
+    };
+
+    /** Full-window wall of pack covers for picking a pack. Scales to many packs: type to filter,
+        arrows + Enter to pick, Esc to close. The backdrop takes on the hovered pack's artwork. */
+    class PackBrowser : public juce::Component, private juce::KeyListener
+    {
+    public:
+        PackBrowser (SFMPlayerProcessor&, ArtCache&);
+        void open();
+        void close();
+        std::function<void (int packIndex)> onPick;
+        std::function<void()> onClose;
+
+        void paint (juce::Graphics&) override;
+        void resized() override;
+
+    private:
+        struct Wall : juce::Component
+        {
+            explicit Wall (PackBrowser& b) : owner (b) { setMouseClickGrabsKeyboardFocus (false); }
+            static constexpr int gap = 18, caption = 42, targetTile = 150;
+            void layout (int width);
+            juce::Rectangle<int> tileBounds (int i) const;
+            int indexAt (juce::Point<int>) const;
+            void paint (juce::Graphics&) override;
+            void mouseDown (const juce::MouseEvent&) override;
+            void mouseMove (const juce::MouseEvent&) override;
+            void mouseExit (const juce::MouseEvent&) override;
+            PackBrowser& owner;
+            int columns = 1, tile = targetTile;
+        };
+
+        bool keyPressed (const juce::KeyPress&, juce::Component*) override;
+        void refilter();
+        void moveHighlight (int delta);
+        void ensureVisible (int i);
+        void pick (int visibleIndex);
+        void setHover (int i);
+        int focusPack() const;
+
+        SFMPlayerProcessor& processor;
+        ArtCache& art;
+        juce::TextEditor filter;
+        Wall wall { *this };
+        juce::Viewport view;
+        juce::TextButton done { "Done" };
+        std::vector<int> visible;
+        int highlight = -1, hover = -1;
+        juce::Rectangle<int> titleArea;
     };
 }
 
@@ -156,6 +205,7 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
     bool keyStateChanged (bool isKeyDown) override;
+    void mouseDown (const juce::MouseEvent&) override;
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -164,13 +214,19 @@ private:
     void selectPad (int pad);
     void chooseLibraryFolder();
     void showLibraryMenu();
+    void updatePackArt();
+    void applyAccent (juce::Colour);
 
     SFMPlayerProcessor& processor;
     ui::LookAndFeel lookAndFeel;
     juce::TooltipWindow tooltips { this, 600 };
+    ui::ArtCache artCache;
+    std::optional<ui::PackArt> headerArt;
+    juce::Colour accentNow { ui::colours::accent }, accentTarget { ui::colours::accent };
 
     std::shared_ptr<const sfm::KitData> kit;   // keeps the pad samples alive while shown
     ui::Browser browser;
+    ui::PackBrowser packBrowser;
     std::array<std::unique_ptr<ui::Pad>, sfm::numPads> pads;
     int selectedPad = 0;
 
@@ -192,7 +248,7 @@ private:
     std::array<bool, sfm::numPads> keyDown {};
     int midiPollCountdown = 0;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> topBar, padArea, inspectorArea, kitTitleArea;
+    juce::Rectangle<int> topBar, padArea, inspectorArea, kitTitleArea, headerCover;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SFMPlayerEditor)
 };
