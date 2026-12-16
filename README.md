@@ -11,7 +11,7 @@ It runs as a **standalone app** and as an **Audio Unit** instrument. Both are bu
 ## Install
 Download the latest `SFM-Player-…-macOS.pkg` from [Releases](../../releases) and open it. It installs the app in `/Applications` and the Audio Unit in `/Library/Audio/Plug-Ins/Components`. Universal build for Apple Silicon and Intel, macOS 11 or later.
 
-The builds aren't notarized by Apple. If macOS blocks the installer or the app, go to **System Settings → Privacy & Security** and click **Open Anyway**.
+The release notes say whether that build is signed and notarized. If macOS ever blocks an unsigned build, go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 On first launch, click the library button at the top and choose the folder that holds your packs.
 
@@ -32,7 +32,7 @@ Push a version tag and the [release workflow](.github/workflows/release.yml) doe
 ```
 git tag v0.2.0 && git push origin v0.2.0
 ```
-Builds are ad-hoc signed by default. To sign and notarize, add these repository secrets: `MACOS_CERTIFICATE_P12` (base64), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `MACOS_PKG_SIGN_IDENTITY`, `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID` and `NOTARY_PASSWORD`.
+Releases are signed with a Developer ID and notarized by Apple when the repository has the signing secrets (`MACOS_CERT_P12`, `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID`). To set them, export your Developer ID certificate(s) from Keychain Access as one `.p12` and run `scripts/setup-notarization.sh` in Terminal. It prompts for everything and stores nothing on disk. The app and the Audio Unit are signed with *Developer ID Application*, notarized and stapled. If the `.p12` also contains a *Developer ID Installer* certificate, the `.pkg` is signed, notarized and stapled too. Without the secrets, builds are ad-hoc signed.
 
 ## How kits are found
 Below the library folder, a pack is any folder with a `WAV/` folder (or, without one, a `…Kits` folder within two levels). Inside a pack, SFM Player looks a few levels down for folders whose names end in `Kits`. Below those, every folder that holds audio files is a kit. This covers the layouts the packs use:

@@ -13,8 +13,6 @@ permissions:
 jobs:
   release:
     runs-on: macos-15
-    env:
-      HAS_SIGNING_CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,29 +44,65 @@ jobs:
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           auval -v aumu Sfdr Sfmp
 
-      # Signing and notarization happen only if these secrets exist; otherwise the build is ad-hoc signed.
+      # Signing and notarization use the same secrets as the other projects
+      # (set them with scripts/setup-notarization.sh). Without them the build is ad-hoc signed.
       - name: Import signing certificate
-        if: env.HAS_SIGNING_CERT == 'true'
+        id: cert
         env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
-          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > cert.p12
-          security create-keychain -p ci build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p ci build.keychain
-          security import cert.p12 -k build.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/productbuild
-          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
-          rm cert.p12
+          set -euo pipefail
+          if [ -z "$MACOS_CERT_P12" ]; then
+            echo "::warning::No signing secrets; the build will be ad-hoc signed and not notarized"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          base64 --decode > "$RUNNER_TEMP/cert.p12" <<<"$MACOS_CERT_P12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/productsign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          app_identity=$(security find-identity -v -p codesigning "$keychain" \
+            | awk '/Developer ID Application/ { print $2; exit }')
+          [ -n "$app_identity" ] || { echo "::error::No Developer ID Application identity in the certificate"; exit 1; }
+          # the installer identity is optional: the .p12 may hold both certificates
+          pkg_identity=$(security find-identity -v "$keychain" | awk -F'"' '/Developer ID Installer/ { print $2; exit }')
+          if [ -z "$pkg_identity" ]; then
+            echo "::warning::No Developer ID Installer certificate in MACOS_CERT_P12: the .pkg will not be signed (the app, AU and .zip are signed and notarized)"
+          fi
+          echo "app_identity=$app_identity" >> "$GITHUB_OUTPUT"
+          echo "pkg_identity=$pkg_identity" >> "$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Package
+      - name: Package (sign, notarize, staple)
         env:
-          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-          PKG_SIGN_IDENTITY: ${{ secrets.MACOS_PKG_SIGN_IDENTITY }}
-          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
-          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          SIGN_IDENTITY: ${{ steps.cert.outputs.app_identity }}
+          PKG_SIGN_IDENTITY: ${{ steps.cert.outputs.pkg_identity }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/package.sh "${{ steps.version.outputs.version }}"
+
+      - name: Remove signing keychain
+        if: always() && steps.cert.outputs.keychain != ''
+        run: security delete-keychain "${{ steps.cert.outputs.keychain }}"
+
+      - name: Release notes
+        run: |
+          cp packaging/release-notes.md "$RUNNER_TEMP/notes.md"
+          if [ "${{ steps.cert.outputs.signed }}" != "true" ]; then
+            printf '\n> **Not signed:** this build is not notarized by Apple. If macOS blocks it, open System Settings → Privacy & Security and click **Open Anyway**.\n' >> "$RUNNER_TEMP/notes.md"
+          elif [ -z "${{ steps.cert.outputs.pkg_identity }}" ]; then
+            printf '\n> The app and plugin are signed and notarized, but the **.pkg installer is not signed** in this release. macOS may block it; the **.zip** is fully notarized. Copy *SFM Player.app* to Applications and *SFM Player.component* to ~/Library/Audio/Plug-Ins/Components.\n' >> "$RUNNER_TEMP/notes.md"
+          fi
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -83,4 +117,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "SFM Player ${{ steps.version.outputs.version }}" \
-            --notes-file packaging/release-notes.md
+            --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
