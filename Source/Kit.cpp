@@ -1,0 +1,245 @@
+#include "Kit.h"
+#include "Library.h"
+#include <regex>
+
+namespace sfm
+{
+
+//==============================================================================
+Classification classify (const juce::String& fileStem)
+{
+    auto tokens = juce::StringArray::fromTokens (fileStem.toLowerCase(), " _-", "");
+    tokens.removeEmptyStrings();
+    if (tokens.isEmpty())
+        return { "?", Family::Other };
+
+    const auto first = tokens[0];
+    auto has = [&tokens] (std::initializer_list<const char*> words)
+    {
+        for (auto* w : words)
+            if (tokens.contains (w))
+                return true;
+        return false;
+    };
+    auto pos3 = [&] (const char* hi, const char* mid, const char* lo, const char* other)
+    {
+        if (has ({ "hi", "high" }))       return juce::String (hi);
+        if (has ({ "mid", "med" }))       return juce::String (mid);
+        if (has ({ "lo", "low" }))        return juce::String (lo);
+        return juce::String (other);
+    };
+
+    if (first == "bd" || first == "kick" || first == "kik")   return { "BD", Family::Kick };
+    if (first == "sd" || first == "snare")                    return { "SD", Family::Snare };
+    if (first == "clap" || first == "cp")                     return { "CP", Family::Clap };
+    if (first == "rim" || first == "rs" || first == "rimshot")return { "RS", Family::Rim };
+    if (first == "tom")                                       return { pos3 ("HT", "MT", "LT", "TM"), Family::Tom };
+    if (first == "ch")                                        return { "CH", Family::HiHat };
+    if (first == "oh")                                        return { "OH", Family::HiHat };
+    if (first == "hh" || first == "hat" || first == "hihat")
+        return { has ({ "oh", "open" }) ? "OH" : has ({ "ch", "closed" }) ? "CH" : "HH", Family::HiHat };
+    if (first == "ride")                                      return { "RD", Family::Cymbal };
+    if (first == "crash")                                     return { "CR", Family::Cymbal };
+    if (first.startsWith ("cym"))                             return { "CY", Family::Cymbal };
+    if (first == "cowbell" || first == "cb")                  return { "CB", Family::Perc };
+    if (first == "conga")                                     return { pos3 ("HC", "MC", "LC", "CG"), Family::Perc };
+    if (first == "bongo")                                     return { pos3 ("HB", "MB", "LB", "BG"), Family::Perc };
+    if (first.startsWith ("clave"))                           return { "CL", Family::Perc };
+    if (first.startsWith ("marac"))                           return { "MA", Family::Perc };
+    if (first == "shaker")                                    return { "SH", Family::Perc };
+    if (first.startsWith ("tamb"))                            return { "TB", Family::Perc };
+    if (first == "cabasa")                                    return { "CA", Family::Perc };
+    if (first == "triangle")                                  return { "TR", Family::Perc };
+    if (first == "guiro")                                     return { "GU", Family::Perc };
+    if (first == "block" || first == "bell" || first == "perc") return { first.substring (0, 2).toUpperCase(), Family::Perc };
+    if (first == "fx" || first == "laser" || first == "blip" || first == "zap" || first == "noise")
+        return { "FX", Family::FX };
+
+    return { first.substring (0, 3).toUpperCase(), Family::Other };
+}
+
+//==============================================================================
+namespace
+{
+    struct SfzRegion
+    {
+        juce::String sampleName;   // file name only
+        int key = -1;
+        juce::int64 end = -1;
+    };
+
+    int parseKey (const juce::String& v)
+    {
+        auto t = v.trim();
+        if (t.containsOnly ("0123456789"))
+            return t.getIntValue();
+
+        // note names like c4 / C#3 / eb2 (SFZ uses C4 = 60)
+        static const char* names[] = { "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b" };
+        auto lower = t.toLowerCase().replace ("db", "c#").replace ("eb", "d#").replace ("gb", "f#")
+                                     .replace ("ab", "g#").replace ("bb", "a#");
+        for (int n = 11; n >= 0; --n)
+            if (lower.startsWith (names[n]))
+            {
+                auto octave = lower.substring ((int) strlen (names[n]));
+                if (octave.isNotEmpty() && octave.containsOnly ("-0123456789"))
+                    return juce::jlimit (0, 127, (octave.getIntValue() + 1) * 12 + n);
+            }
+        return -1;
+    }
+
+    std::vector<SfzRegion> parseSfz (const juce::File& file)
+    {
+        std::vector<SfzRegion> regions;
+        if (! file.existsAsFile())
+            return regions;
+
+        // drop // comments
+        juce::StringArray lines;
+        lines.addLines (file.loadFileAsString());
+        for (auto& l : lines)
+            if (auto c = l.indexOf ("//"); c >= 0)
+                l = l.substring (0, c);
+        const auto text = lines.joinIntoString ("\n");
+
+        static const std::regex opcode (R"(([A-Za-z0-9_]+)=)");
+
+        int start = text.indexOf ("<region>");
+        while (start >= 0)
+        {
+            start += 8;
+            auto next = text.indexOf (start, "<");
+            auto body = text.substring (start, next < 0 ? text.length() : next).toStdString();
+
+            SfzRegion r;
+            int lokey = -1, keycenter = -1;
+            std::vector<std::smatch> matches;
+            for (auto it = std::sregex_iterator (body.begin(), body.end(), opcode); it != std::sregex_iterator(); ++it)
+                matches.push_back (*it);
+
+            for (size_t i = 0; i < matches.size(); ++i)
+            {
+                auto name = matches[i][1].str();
+                auto valueStart = (size_t) (matches[i].position (0) + matches[i].length (0));
+                auto valueEnd = i + 1 < matches.size() ? (size_t) matches[i + 1].position (0) : body.size();
+                auto value = juce::String (body.substr (valueStart, valueEnd - valueStart)).trim();
+
+                if (name == "sample")               r.sampleName = value.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false).trim();
+                else if (name == "key")             r.key = parseKey (value);
+                else if (name == "lokey")           lokey = parseKey (value);
+                else if (name == "pitch_keycenter") keycenter = parseKey (value);
+                else if (name == "end")             r.end = value.getLargeIntValue();
+            }
+
+            if (r.key < 0) r.key = lokey >= 0 ? lokey : keycenter;
+            if (r.sampleName.isNotEmpty())
+                regions.push_back (r);
+
+            start = next < 0 ? -1 : text.indexOf (next, "<region>");
+        }
+
+        return regions;
+    }
+
+    std::vector<float> computePeaks (const juce::AudioBuffer<float>& audio, int bins)
+    {
+        std::vector<float> peaks ((size_t) bins, 0.0f);
+        const int n = audio.getNumSamples();
+        if (n == 0)
+            return peaks;
+
+        for (int b = 0; b < bins; ++b)
+        {
+            const int s0 = (int) ((juce::int64) n * b / bins);
+            const int s1 = juce::jmax (s0 + 1, (int) ((juce::int64) n * (b + 1) / bins));
+            float m = 0.0f;
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                m = juce::jmax (m, audio.getMagnitude (ch, s0, juce::jmin (s1, n) - s0));
+            peaks[(size_t) b] = m;
+        }
+        return peaks;
+    }
+}
+
+//==============================================================================
+std::unique_ptr<KitData> loadKit (const juce::File& folder, const juce::File& sfz, juce::AudioFormatManager& formats)
+{
+    auto files = sortedChildren (folder, juce::File::findFiles, "*.wav;*.aif;*.aiff");
+    if (files.isEmpty())
+        return nullptr;
+
+    struct Entry { juce::File file; Classification cls; int key; juce::int64 end; };
+    std::vector<Entry> entries;
+
+    const auto regions = parseSfz (sfz);
+    for (auto& f : files)
+    {
+        Entry e { f, classify (f.getFileNameWithoutExtension()), -1, -1 };
+        for (auto& r : regions)
+            if (r.sampleName.equalsIgnoreCase (f.getFileName()))
+            {
+                e.key = r.key;
+                e.end = r.end;
+                break;
+            }
+        entries.push_back (e);
+    }
+
+    // SFZ-mapped samples first, in key order; then the rest grouped by instrument family.
+    std::stable_sort (entries.begin(), entries.end(), [] (const Entry& a, const Entry& b)
+    {
+        const bool am = a.key >= 0, bm = b.key >= 0;
+        if (am != bm) return am;
+        if (am)       return a.key < b.key;
+        if (a.cls.family != b.cls.family)
+            return (int) a.cls.family < (int) b.cls.family;
+        // within a family: low to high toms/congas, closed before open hats
+        static const juce::StringArray order { "LT", "MT", "TM", "HT", "CH", "HH", "OH", "CY", "RD", "CR",
+                                               "LC", "MC", "CG", "HC", "LB", "MB", "BG", "HB" };
+        const int ao = order.indexOf (a.cls.code), bo = order.indexOf (b.cls.code);
+        if (ao != bo)
+            return ao < bo;
+        return a.file.getFileName().compareNatural (b.file.getFileName()) < 0;
+    });
+
+    auto kit = std::make_unique<KitData>();
+    kit->folder = folder;
+    kit->sfz = sfz;
+
+    int pad = 0;
+    for (auto& e : entries)
+    {
+        if (pad >= numPads)
+        {
+            ++kit->numSkipped;
+            continue;
+        }
+
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (e.file));
+        if (reader == nullptr || reader->lengthInSamples <= 0)
+            continue;
+
+        auto length = reader->lengthInSamples;
+        if (e.end > 0)
+            length = juce::jmin (length, e.end + 1);
+        length = juce::jmin (length, (juce::int64) (reader->sampleRate * 60.0)); // sanity cap: 60 s
+
+        auto s = std::make_unique<PadSample>();
+        const int channels = (int) juce::jlimit (1u, 2u, reader->numChannels);
+        s->audio.setSize (channels, (int) length);
+        reader->read (&s->audio, 0, (int) length, 0, true, channels > 1);
+        s->sampleRate = reader->sampleRate;
+        s->name = e.file.getFileNameWithoutExtension();
+        s->code = e.cls.code;
+        s->family = e.cls.family;
+        s->file = e.file;
+        s->sfzKey = e.key;
+        s->peaks = computePeaks (s->audio, 400);
+
+        kit->pads[(size_t) pad++] = std::move (s);
+    }
+
+    return kit;
+}
+
+} // namespace sfm
