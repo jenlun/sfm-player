@@ -39,7 +39,8 @@ target_sources(SFMPlayer PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/PackArt.cpp
-    Source/StandaloneMidi.cpp)
+    Source/StandaloneMidi.cpp
+    Source/Updater.cpp)
 
 target_compile_definitions(SFMPlayer PUBLIC
     JUCE_WEB_BROWSER=0
@@ -48,5 +49,5 @@ target_compile_definitions(SFMPlayer PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 target_link_libraries(SFMPlayer
-    PRIVATE juce::juce_audio_utils juce::juce_audio_formats
+    PRIVATE juce::juce_audio_utils juce::juce_audio_formats juce::juce_cryptography
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)

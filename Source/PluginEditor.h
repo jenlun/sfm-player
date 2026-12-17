@@ -3,6 +3,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "PluginProcessor.h"
 #include "PackArt.h"
+#include "Updater.h"
 
 namespace ui
 {
@@ -288,6 +289,9 @@ private:
     void showLibraryMenu();
     void updatePackArt();
     void applyAccent (juce::Colour);
+    void updateUpdateButton();
+    void showUpdateDialog();
+    void handleUpdateResult();
 
     SFMPlayerProcessor& processor;
     ui::LookAndFeel lookAndFeel;
@@ -306,6 +310,9 @@ private:
     juce::TextButton libraryButton, prevKit { "<" }, nextKit { ">" }, audioButton { "Audio/MIDI" }, revertButton { "Revert" }, saveButton { "Save" };
     std::unique_ptr<juce::AlertWindow> dialog;
     ui::MidiLight midiLight;
+    juce::SharedResourcePointer<Updater> updater;
+    juce::TextButton updateButton;
+    bool awaitingUpdateResult = false;   // this window asked for the check/download, so it reports the outcome
     juce::ComboBox channelBox, baseNoteBox;
 
     // inspector

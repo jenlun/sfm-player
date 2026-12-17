@@ -1308,6 +1308,9 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
 
     addAndMakeVisible (midiLight);
 
+    updateButton.onClick = [this] { showUpdateDialog(); };
+    addChildComponent (updateButton);
+
     channelBox.addItem ("Omni", 1);
     for (int ch = 1; ch <= 16; ++ch)
         channelBox.addItem ("Ch " + juce::String (ch), ch + 1);
@@ -1346,6 +1349,9 @@ SFMPlayerEditor::SFMPlayerEditor (SFMPlayerProcessor& p)
 
     processor.addChangeListener (this);
     artCache.addChangeListener (this);
+    updater->addChangeListener (this);
+    updater->checkAutomatically();
+    updateUpdateButton();
     refreshKit();
     selectPad (0);
     startTimerHz (30);
@@ -1387,6 +1393,7 @@ SFMPlayerEditor::~SFMPlayerEditor()
 {
     processor.removeChangeListener (this);
     artCache.removeChangeListener (this);
+    updater->removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
@@ -1399,6 +1406,12 @@ void SFMPlayerEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
         if (packBrowser.isVisible())
             packBrowser.repaint();
         repaint();
+        return;
+    }
+    if (source == &updater.get())
+    {
+        updateUpdateButton();
+        handleUpdateResult();
         return;
     }
     refreshKit();
@@ -1529,6 +1542,126 @@ void SFMPlayerEditor::timerCallback()
 }
 
 //==============================================================================
+void SFMPlayerEditor::updateUpdateButton()
+{
+    using S = Updater::State;
+    const auto state = updater->getState();
+    const auto version = updater->getRelease().version;
+    juce::String text, tip;
+    switch (state)
+    {
+        case S::available:   text = "Update available: " + version;  tip = "SFM Player " + version + " is available (you have " + Updater::currentVersion() + ")"; break;
+        case S::downloading: text = "Downloading " + juce::String (juce::roundToInt (updater->getProgress() * 100.0f)) + "%"; tip = "Downloading SFM Player " + version; break;
+        case S::ready:       text = "Install update " + version;     tip = "The update is downloaded and verified: click to open the installer"; break;
+        case S::checking:    text = awaitingUpdateResult ? "Checking..." : juce::String(); break;
+        case S::idle: case S::upToDate: case S::failed: break;
+    }
+
+    const bool show = text.isNotEmpty();
+    updateButton.setButtonText (text);
+    updateButton.setTooltip (tip);
+    updateButton.setColour (juce::TextButton::buttonColourId,
+                            state == S::available || state == S::ready ? findColour (ui::accentColourId).withAlpha (0.35f)
+                                                                       : ui::colours::raised);
+    if (show != updateButton.isVisible())
+    {
+        updateButton.setVisible (show);
+        resized();
+    }
+}
+
+void SFMPlayerEditor::handleUpdateResult()
+{
+    using S = Updater::State;
+    const auto state = updater->getState();
+
+    if (state == S::ready && awaitingUpdateResult)
+    {
+        awaitingUpdateResult = false;
+        showUpdateDialog();   // straight on to installing
+        return;
+    }
+    if (! awaitingUpdateResult || (state != S::upToDate && state != S::failed && state != S::available))
+        return;
+
+    awaitingUpdateResult = false;
+    if (state == S::available)
+    {
+        showUpdateDialog();
+        return;
+    }
+    const auto err = updater->getError();
+    updater->reset();
+    if (state == S::upToDate)
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "You're up to date",
+                                                "SFM Player " + Updater::currentVersion() + " is the latest version.", {}, this);
+    else
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Update failed", err, {}, this);
+}
+
+void SFMPlayerEditor::showUpdateDialog()
+{
+    using S = Updater::State;
+    const auto state = updater->getState();
+    const auto r = updater->getRelease();
+    if (dialog != nullptr || (state != S::available && state != S::ready))
+        return;
+
+    const bool standaloneApp = standalone::isStandalone();
+    const auto message = state == S::ready
+        ? juce::String ("The installer for SFM Player ") + r.version + " is downloaded and verified. It updates both the app and the Audio Unit.\n\n"
+              + (standaloneApp ? "SFM Player quits when the installer opens; your kit and settings are kept."
+                               : "Restart your DAW (or rescan plugins) after installing to load the new version.")
+        : "SFM Player " + r.version + " is available. You have " + Updater::currentVersion() + ".\n\n"
+              "The installer is downloaded from GitHub and its checksum verified before it opens.";
+
+    dialog = std::make_unique<juce::AlertWindow> (state == S::ready ? "Install update" : "Update available",
+                                                  message, juce::MessageBoxIconType::NoIcon, this);
+    dialog->setLookAndFeel (&lookAndFeel);
+    dialog->addButton (state == S::ready ? "Install" : "Download and install", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("What's new", 2);
+    if (state == S::available)
+        dialog->addButton ("Skip this version", 3);
+    dialog->addButton ("Later", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([this, state, r, standaloneApp] (int result)
+    {
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SFMPlayerEditor> (this)]
+        {
+            if (safe != nullptr)
+                safe->dialog.reset();
+        });
+
+        if (result == 2)
+        {
+            juce::URL (r.pageUrl).launchInDefaultBrowser();
+        }
+        else if (result == 3)
+        {
+            updater->skipVersion();
+        }
+        else if (result == 1 && state == S::available)
+        {
+            awaitingUpdateResult = true;
+            updater->download();
+        }
+        else if (result == 1 && state == S::ready)
+        {
+            if (! updater->openInstaller())
+            {
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Update failed",
+                                                        "Could not open the installer.", {}, this);
+            }
+            else if (standaloneApp)
+            {
+                // quit so the installer can replace the app; the standalone wrapper saves state on quit
+                juce::Timer::callAfterDelay (500, [] { juce::JUCEApplicationBase::quit(); });
+            }
+        }
+    }), false);
+}
+
+//==============================================================================
 void SFMPlayerEditor::chooseLibraryFolder()
 {
     chooser = std::make_unique<juce::FileChooser> ("Choose the folder with your Samples From Mars packs",
@@ -1561,6 +1694,14 @@ void SFMPlayerEditor::showLibraryMenu()
         dir.createDirectory();
         dir.revealToUser();
     });
+    menu.addSeparator();
+    menu.addItem ("Check for updates...", updater->getState() != Updater::State::downloading, false, [this]
+    {
+        awaitingUpdateResult = true;
+        updater->checkNow();
+    });
+    menu.addItem ("Check for updates automatically", true, updater->isAutomatic(),
+                  [this] { updater->setAutomatic (! updater->isAutomatic()); });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (libraryButton));
 }
 
@@ -1895,7 +2036,16 @@ void SFMPlayerEditor::resized()
 
     r = r.reduced (16, 0).withTrimmedBottom (16);
     packBrowser.setBounds (getLocalBounds().withTrimmedTop (topBar.getBottom()));
-    browser.setBounds (r.removeFromLeft (260));
+    {
+        // the sidebar gives up its bottom edge to the update button while there is one
+        auto side = r.removeFromLeft (260);
+        if (updateButton.isVisible())
+        {
+            updateButton.setBounds (side.removeFromBottom (32));
+            side.removeFromBottom (10);
+        }
+        browser.setBounds (side);
+    }
     r.removeFromLeft (16);
 
     inspectorArea = r.removeFromBottom (176);
