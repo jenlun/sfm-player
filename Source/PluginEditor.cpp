@@ -2034,7 +2034,7 @@ void SFMPlayerEditor::resized()
         revertButton.setBounds (x + 62, kitTitleArea.getBottom() - 25, 64, 24);
     }
 
-    r = r.reduced (16, 0).withTrimmedBottom (16);
+    r = r.reduced (16, 0).withTrimmedTop (16).withTrimmedBottom (16);   // same 16px margin on all sides of the content
     packBrowser.setBounds (getLocalBounds().withTrimmedTop (topBar.getBottom()));
     {
         // the sidebar gives up its bottom edge to the update button while there is one
