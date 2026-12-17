@@ -7,7 +7,8 @@
 namespace standalone
 {
     bool isStandalone();
-    /** Enables any MIDI input that isn't enabled yet. Returns the names of all open inputs. */
+    /** Enables newly seen MIDI inputs (all of them on a fresh setup); inputs the user disabled stay off.
+        Returns the names of all enabled inputs. */
     juce::StringArray enableAllMidiInputs();
     /** Shows the standalone wrapper's audio/MIDI settings dialog. */
     void showAudioSettings();

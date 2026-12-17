@@ -174,9 +174,7 @@ void Pad::setSample (const sfm::PadSample* s, const juce::String& note, const ju
     noteName = note;
     keyHint = key;
     modified = isModified;
-    setTooltip (s != nullptr ? s->file.getFullPathName()
-                                   + "\n\nDrag onto another pad to swap (hold Option to copy), or out to Finder/DAW. Right-click for more."
-                             : juce::String ("Drop a sound here"));
+    setTooltip (s != nullptr ? s->file.getFileNameWithoutExtension() : juce::String ("Drop a sound here"));
     repaint();
 }
 
@@ -1521,7 +1519,7 @@ void SFMPlayerEditor::timerCallback()
             if (juce::SystemStats::getEnvironmentVariable ("SFM_SNAPSHOT", {}).isEmpty())   // test runs must not overwrite the user's state
                 standalone::saveState();   // so edits survive a crash or force-quit, not just a normal quit
             auto names = standalone::enableAllMidiInputs();
-            midiLight.setTooltip (names.isEmpty() ? "No MIDI inputs found" : "Listening to: " + names.joinIntoString (", "));
+            midiLight.setTooltip (names.isEmpty() ? "No MIDI inputs enabled" : "Listening to: " + names.joinIntoString (", "));
         }
         else
         {
@@ -1725,11 +1723,14 @@ bool SFMPlayerEditor::keyStateChanged (bool)
     if (packBrowser.isVisible() || browser.isTyping())
         return false;
 
+    // Cmd+key is a menu shortcut (Cmd+Q, Cmd+W...): don't play the pad and don't swallow the event
+    const bool command = juce::ModifierKeys::currentModifiers.isCommandDown();
+
     bool used = false;
     for (int i = 0; i < sfm::numPads; ++i)
     {
         const bool down = juce::KeyPress::isKeyCurrentlyDown (padKeys[i]);
-        if (down && ! keyDown[(size_t) i])
+        if (down && ! keyDown[(size_t) i] && ! command)
         {
             processor.triggerPad (i, 0.85f);
             selectPad (i);
