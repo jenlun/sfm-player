@@ -92,6 +92,9 @@ User kits appear as the **My Kits** pack at the top of the library. ⌘S on a us
 
 Dev aid (test runs use separate preferences and never save state; `SFM_USER_KITS=<dir>` redirects My Kits): `SFM_SNAPSHOT=/tmp/ui.png "…/SFM Player.app/Contents/MacOS/SFM Player"` writes a screenshot of the UI.
 
+## Support
+If SFM Player is useful to you, you can [buy me a coffee](https://buymeacoffee.com/jenlun) ☕
+
 ## Licence and credits
 SFM Player is free software, licensed under the [GNU Affero General Public License v3](LICENSE).
 
